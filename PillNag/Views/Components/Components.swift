@@ -168,3 +168,32 @@ struct LowSupplyBanner: View {
         return text
     }
 }
+
+/// Warns about the ultra alarm: red while it's ringing, softer before it goes off.
+struct UltraBanner: View {
+    let status: DoseBoard.UltraStatus
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "light.beacon.max.fill")
+                .font(.title3)
+                .foregroundStyle(.red)
+                .symbolEffect(.pulse, isActive: status.isRinging)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status.isRinging ? "Ultra alarm is on" : "Ultra alarm at \(status.deadline.shortTime)")
+                    .font(.subheadline.bold())
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .cardGlass(cornerRadius: 22, tint: Color.red.opacity(status.isRinging ? 0.5 : 0.25))
+    }
+
+    private var detail: String {
+        let names = status.medNames.formatted(.list(type: .and))
+        return status.isRinging
+            ? "It rings every minute until you mark \(names) taken or skipped."
+            : "Take \(names) before then, or the siren goes off."
+    }
+}

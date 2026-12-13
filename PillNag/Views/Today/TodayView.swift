@@ -62,6 +62,11 @@ struct TodayView: View {
                     TodayHeader(now: now, done: scheduled.filter { $0.state.isTaken }.count,
                                 total: scheduled.count, streak: streak)
 
+                    if let ultra = DoseBoard.ultraStatus(for: scheduled, now: now) {
+                        UltraBanner(status: ultra)
+                            .transition(.blurReplace)
+                    }
+
                     if let next = nextUp(scheduled) {
                         DoseCard(item: next, onAction: { feedbackTick += 1 })
                             .transition(.blurReplace)

@@ -8,6 +8,8 @@ enum SettingsKey {
     static let untilTaken = "nag.untilTaken"
     static let snooze = "nag.snoozeMinutes"
     static let sound = "nag.sound"
+    static let ultraEnabled = "ultra.enabled"
+    static let ultraDeadline = "ultra.deadlineMinutes"
     static let accent = "theme.accent"
     static let glassTint = "theme.glassTint"
     static let glassStrength = "theme.glassStrength"
@@ -21,10 +23,13 @@ enum NagDefaults {
     static let untilTaken = false
     static let snooze = 10
     static let sound = AlarmSound.chime.rawValue
+    static let ultraEnabled = false
+    /// 11:00 PM, in minutes after midnight.
+    static let ultraDeadline = 23 * 60
 }
 
 enum AlarmSound: String, CaseIterable, Identifiable {
-    case system, chime, pulse, rise, gentle
+    case system, chime, pulse, rise, gentle, siren
 
     var id: String { rawValue }
 
@@ -35,6 +40,7 @@ enum AlarmSound: String, CaseIterable, Identifiable {
         case .pulse: "Pulse"
         case .rise: "Rise"
         case .gentle: "Gentle"
+        case .siren: "Siren"
         }
     }
 
@@ -104,4 +110,51 @@ struct NagConfig {
         let count = untilTaken ? "until taken" : "up to \(maxFollowUps) follow-up\(maxFollowUps == 1 ? "" : "s")"
         return "Every \(intervalMinutes) min · \(count)"
     }
+}
+
+/// The ultra alarm: if a dose still isn't taken or skipped by a set time of day, a siren with no
+/// Snooze rings every minute until it is.
+struct UltraConfig {
+    var enabled: Bool
+    /// Time of day, minutes after midnight.
+    var deadlineMinutes: Int
+
+    /// How often the ultra alarm rings again after Stop.
+    static let interval: TimeInterval = 60
+    /// Longest an ultra chain runs if the dose is never handled: until the next day's deadline.
+    static let cap: TimeInterval = 24 * 3600
+    static let sound = AlarmSound.siren
+
+    static var global: UltraConfig {
+        let d = UserDefaults.standard
+        return UltraConfig(
+            enabled: d.object(forKey: SettingsKey.ultraEnabled) as? Bool ?? NagDefaults.ultraEnabled,
+            deadlineMinutes: d.object(forKey: SettingsKey.ultraDeadline) as? Int ?? NagDefaults.ultraDeadline
+        )
+    }
+
+    static func resolved(for med: Medication?) -> UltraConfig {
+        var config = global
+        guard let med else { return config }
+        if let v = med.ultraEnabledOverride { config.enabled = v }
+        if let v = med.ultraDeadlineOverride { config.deadlineMinutes = v }
+        config.deadlineMinutes = min(max(0, config.deadlineMinutes), 24 * 60 - 1)
+        if !med.nagEnabled || med.scheduleKind == .asNeeded { config.enabled = false }
+        return config
+    }
+
+    /// The first deadline strictly after a dose time. A dose due after the deadline belongs to the next day's.
+    func deadline(after occurrence: Date, calendar: Calendar = .current) -> Date? {
+        let hour = deadlineMinutes / 60, minute = deadlineMinutes % 60
+        let day = calendar.startOfDay(for: occurrence)
+        if let sameDay = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day), sameDay > occurrence {
+            return sameDay
+        }
+        guard let nextDay = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
+        return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: nextDay)
+    }
+
+    var deadlineText: String { Date.atMinutes(deadlineMinutes).formatted(date: .omitted, time: .shortened) }
+
+    var summary: String { enabled ? "Ultra alarm at \(deadlineText)" : "No ultra alarm" }
 }

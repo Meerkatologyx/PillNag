@@ -94,6 +94,15 @@ enum DoseActions {
         event.pillsDeducted = 0
     }
 
+    /// Doses already due that aren't taken or skipped, read straight from the store.
+    static func untakenDueNow(now: Date = .now) -> [DoseItem] {
+        let context = Persistence.context
+        let meds = (try? context.fetch(FetchDescriptor<Medication>())) ?? []
+        let since = Calendar.current.startOfDay(for: now).addingTimeInterval(-3 * 86_400)
+        let events = (try? context.fetch(FetchDescriptor<DoseEvent>(predicate: #Predicate<DoseEvent> { $0.actionAt >= since }))) ?? []
+        return DoseBoard.untakenDue(meds: meds, events: events, now: now)
+    }
+
     private static func finish(doseKey: String) {
         try? Persistence.context.save()
         AlarmBackend.stopAlerting(doseKey: doseKey)

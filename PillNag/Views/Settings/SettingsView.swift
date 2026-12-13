@@ -18,6 +18,8 @@ struct SettingsView: View {
     @AppStorage(SettingsKey.untilTaken) private var untilTaken = NagDefaults.untilTaken
     @AppStorage(SettingsKey.snooze) private var snooze = NagDefaults.snooze
     @AppStorage(SettingsKey.sound) private var soundRaw = NagDefaults.sound
+    @AppStorage(SettingsKey.ultraEnabled) private var ultraEnabled = NagDefaults.ultraEnabled
+    @AppStorage(SettingsKey.ultraDeadline) private var ultraDeadline = NagDefaults.ultraDeadline
 
     @State private var alarmState: AlarmManager.AuthorizationState = .notDetermined
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
@@ -30,6 +32,7 @@ struct SettingsView: View {
                 appearanceSection
                 glassSection
                 nagSection
+                ultraSection
                 alertsSection
                 aboutSection
             }
@@ -46,6 +49,8 @@ struct SettingsView: View {
             .onChange(of: snooze) { reschedule() }
             .onChange(of: soundRaw) { reschedule() }
             .onChange(of: accentRaw) { reschedule() }
+            .onChange(of: ultraEnabled) { reschedule() }
+            .onChange(of: ultraDeadline) { reschedule() }
         }
     }
 
@@ -154,6 +159,34 @@ struct SettingsView: View {
             Text("Nagging")
         } footer: {
             Text(nagFooter)
+        }
+    }
+
+    // MARK: Ultra alarm
+
+    private var ultraSection: some View {
+        Section {
+            Toggle(isOn: $ultraEnabled.animation(.snappy)) {
+                Label("Ultra alarm", systemImage: "light.beacon.max.fill")
+            }
+            .tint(.red)
+            if ultraEnabled {
+                DatePicker(selection: Binding(
+                    get: { Date.atMinutes(ultraDeadline) },
+                    set: { ultraDeadline = $0.minutesOfDay }
+                ), displayedComponents: .hourAndMinute) {
+                    Label("If not taken by", systemImage: "clock.badge.exclamationmark")
+                }
+            }
+            Button {
+                SoundPreviewer.shared.play(UltraConfig.sound)
+            } label: {
+                Label("Preview siren", systemImage: "speaker.wave.3.fill")
+            }
+        } header: {
+            Text("Ultra alarm")
+        } footer: {
+            Text("If a dose still isn't taken or skipped by this time, a siren with no Snooze rings every minute until you mark it in the app. Doses due after this time count toward the next day's deadline. Individual meds can turn it on or off. Tip: the \u{201C}Has Untaken Doses\u{201D} action in Shortcuts lets an automation flash your flashlight too.")
         }
     }
 

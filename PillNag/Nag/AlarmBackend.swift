@@ -124,14 +124,17 @@ enum AlarmBackend {
         registry = [:]
     }
 
-    /// Silences a ringing alarm for this dose. Its booked follow-ups are left to the next reschedule,
+    /// Silences a ringing alarm for this dose, and any ringing ultra alarm (it comes back in a minute
+    /// if other doses are still untaken). Booked follow-ups are left to the next reschedule,
     /// which replaces them safely instead of leaving a gap.
     static func stopAlerting(doseKey: String) {
         let manager = AlarmManager.shared
         let map = registry
-        for alarm in (try? manager.alarms) ?? []
-        where alarm.state == .alerting && map[alarm.id.uuidString].map(Self.doseKey(fromSignature:)) == doseKey {
-            try? manager.stop(id: alarm.id)
+        for alarm in (try? manager.alarms) ?? [] where alarm.state == .alerting {
+            guard let key = map[alarm.id.uuidString].map(Self.doseKey(fromSignature:)) else { continue }
+            if key == doseKey || key.hasPrefix("ultra|") {
+                try? manager.stop(id: alarm.id)
+            }
         }
     }
 
@@ -149,6 +152,26 @@ enum AlarmBackend {
     }
 
     private static func configuration(for nag: PlannedNag, tint: Color) -> AlarmManager.AlarmConfiguration<DoseAlarmMetadata> {
+        if nag.isUltra {
+            // No Snooze. Stop only silences this one; the next rings a minute later until the dose is handled.
+            let alert = AlarmPresentation.Alert(
+                title: LocalizedStringResource(stringLiteral: nag.title),
+                stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "exclamationmark.octagon.fill")
+            )
+            let attributes = AlarmAttributes<DoseAlarmMetadata>(
+                presentation: AlarmPresentation(alert: alert),
+                metadata: DoseAlarmMetadata(doseKey: nag.doseKey, medName: nag.medName, nagIndex: nag.index),
+                tintColor: .red
+            )
+            return AlarmManager.AlarmConfiguration<DoseAlarmMetadata>(
+                countdownDuration: nil,
+                schedule: .fixed(nag.fireDate),
+                attributes: attributes,
+                stopIntent: RefreshNagsIntent(),
+                secondaryIntent: nil,
+                sound: nag.sound.alarmSound
+            )
+        }
         let alert = AlarmPresentation.Alert(
             title: LocalizedStringResource(stringLiteral: nag.title),
             stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle.fill"),

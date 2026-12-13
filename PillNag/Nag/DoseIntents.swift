@@ -36,3 +36,19 @@ struct SnoozeDoseIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+/// Shortcuts action: true if any dose that's already due is still not taken or skipped.
+/// Lets a Shortcuts automation (e.g. flash the flashlight at 11 PM) run only when needed.
+struct HasUntakenDosesIntent: AppIntent {
+    static let title: LocalizedStringResource = "Has Untaken Doses"
+    static let description = IntentDescription(
+        "Returns true if any dose that's already due today (or still being nagged about from earlier) hasn't been marked taken or skipped. Snoozed doses count as untaken.")
+    static let openAppWhenRun = false
+
+    init() {}
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
+        .result(value: !DoseActions.untakenDueNow().isEmpty)
+    }
+}

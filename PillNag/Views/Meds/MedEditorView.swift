@@ -31,6 +31,10 @@ struct MedDraft {
     var snooze = NagConfig.global.snoozeMinutes
     var soundOverride: String?
 
+    enum UltraMode: String, CaseIterable { case appDefault, on, off }
+    var ultraMode: UltraMode = .appDefault
+    var ultraDeadline = UltraConfig.global.deadlineMinutes
+
     init() {}
 
     init(med: Medication) {
@@ -60,6 +64,8 @@ struct MedDraft {
         untilTaken = resolved.untilTaken
         snooze = resolved.snoozeMinutes
         soundOverride = med.soundOverride
+        ultraMode = med.ultraEnabledOverride.map { $0 ? .on : .off } ?? .appDefault
+        ultraDeadline = med.ultraDeadlineOverride ?? UltraConfig.global.deadlineMinutes
     }
 
     var isValid: Bool {
@@ -108,6 +114,17 @@ struct MedDraft {
             med.nagUntilTakenOverride = nil
             med.snoozeOverride = nil
             med.soundOverride = nil
+        }
+        switch ultraMode {
+        case .appDefault:
+            med.ultraEnabledOverride = nil
+            med.ultraDeadlineOverride = nil
+        case .on:
+            med.ultraEnabledOverride = true
+            med.ultraDeadlineOverride = ultraDeadline
+        case .off:
+            med.ultraEnabledOverride = false
+            med.ultraDeadlineOverride = nil
         }
     }
 }
@@ -167,7 +184,7 @@ struct MedEditorView: View {
                     Text("Nagging")
                 } footer: {
                     if draft.nagEnabled && draft.scheduleKind != .asNeeded {
-                        Text(nagFooter)
+                        Text(nagFooter + ultraFooter)
                     }
                 }
                 Section("Notes") {
@@ -319,7 +336,34 @@ struct MedEditorView: View {
                     }
                 }
             }
+            if draft.scheduleKind != .asNeeded {
+                Picker(selection: $draft.ultraMode.animation(.snappy)) {
+                    Text(UltraConfig.global.enabled ? "App default (\(UltraConfig.global.deadlineText))" : "App default (off)")
+                        .tag(MedDraft.UltraMode.appDefault)
+                    Text("On").tag(MedDraft.UltraMode.on)
+                    Text("Off").tag(MedDraft.UltraMode.off)
+                } label: {
+                    Label("Ultra alarm", systemImage: "light.beacon.max.fill")
+                }
+                if draft.ultraMode == .on {
+                    DatePicker("If not taken by", selection: Binding(
+                        get: { Date.atMinutes(draft.ultraDeadline) },
+                        set: { draft.ultraDeadline = $0.minutesOfDay }
+                    ), displayedComponents: .hourAndMinute)
+                }
+            }
         }
+    }
+
+    private var ultraFooter: String {
+        guard draft.nagEnabled, draft.scheduleKind != .asNeeded else { return "" }
+        let on: Bool, time: String
+        switch draft.ultraMode {
+        case .appDefault: on = UltraConfig.global.enabled; time = UltraConfig.global.deadlineText
+        case .on: on = true; time = Date.atMinutes(draft.ultraDeadline).formatted(date: .omitted, time: .shortened)
+        case .off: on = false; time = ""
+        }
+        return on ? " If a dose isn't taken or skipped by \(time), the ultra alarm siren rings every minute (no Snooze) until it is." : ""
     }
 
     private var nagFooter: String {

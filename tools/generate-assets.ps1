@@ -108,3 +108,26 @@ Write-Wav (Join-Path $out 'rise.wav') (Render 4.0 @(
 Write-Wav (Join-Path $out 'gentle.wav') (Render 4.0 @(
     @(0.0, 587.33, 1.8, 1.6, 0.6), @(0.6, 739.99, 1.8, 1.6, 0.5),
     @(2.0, 587.33, 1.8, 1.6, 0.6), @(2.6, 880.0, 1.4, 1.6, 0.5)))
+
+# Ultra alarm siren: a harsh, near-square wail (sweeping 650-1500 Hz) broken up by fast hi-lo yelps.
+function Render-Siren([double]$length) {
+    $n = [int]($length * $rate)
+    $buf = New-Object double[] $n
+    $phase = 0.0
+    for ($i = 0; $i -lt $n; $i++) {
+        $t = $i / $rate
+        $cycle = $t % 4.0
+        if ($cycle -lt 2.6) {
+            $tri = [Math]::Abs((($cycle / 1.3) % 2.0) - 1.0)          # wail: up/down every 1.3 s
+            $freq = 650 + (1 - $tri) * 850
+        } else {
+            $freq = if ([int](($cycle - 2.6) / 0.12) % 2 -eq 0) { 1500 } else { 900 }   # yelp
+        }
+        $phase += 2 * [Math]::PI * $freq / $rate
+        $v = [Math]::Tanh(4 * [Math]::Sin($phase)) + 0.3 * [Math]::Tanh(4 * [Math]::Sin(2.01 * $phase))
+        $fade = [Math]::Min(1.0, [Math]::Min($i, $n - $i) / ($rate * 0.01))
+        $buf[$i] = 0.97 * $fade * $v / 1.3
+    }
+    return , $buf
+}
+Write-Wav (Join-Path $out 'siren.wav') (Render-Siren 20.0)

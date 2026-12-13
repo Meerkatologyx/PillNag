@@ -53,7 +53,8 @@ enum NotificationBackend {
             content.title = nag.title
             content.body = nag.body
             content.sound = nag.sound.notificationSound
-            content.categoryIdentifier = category
+            // The ultra alarm has no Snooze.
+            if !nag.isUltra { content.categoryIdentifier = category }
             content.threadIdentifier = nag.doseKey
             content.interruptionLevel = .active
             content.userInfo = ["doseKey": nag.doseKey]

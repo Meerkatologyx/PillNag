@@ -42,6 +42,8 @@ final class Medication {
     var nagUntilTakenOverride: Bool?
     var snoozeOverride: Int?
     var soundOverride: String?
+    var ultraEnabledOverride: Bool?
+    var ultraDeadlineOverride: Int?
 
     @Relationship(deleteRule: .nullify, inverse: \DoseEvent.medication)
     var events: [DoseEvent]? = []

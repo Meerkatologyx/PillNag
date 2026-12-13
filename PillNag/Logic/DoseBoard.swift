@@ -121,21 +121,72 @@ enum DoseBoard {
         return items.sorted { $0.displayTime < $1.displayTime }
     }
 
-    /// Yesterday's doses that are still being nagged about (e.g. an evening dose past midnight),
-    /// surfaced on Today as overdue so they can still be marked taken.
+    /// Earlier days' doses that are still being nagged about (e.g. an evening dose past midnight, or
+    /// one the ultra alarm is still ringing for), surfaced on Today as overdue so they can be marked taken.
     static func carryOver(meds: [Medication], events: [DoseEvent], now: Date = .now,
                           calendar: Calendar = .current) -> [DoseItem] {
-        guard let yesterday = calendar.date(byAdding: .day, value: -1, to: now) else { return [] }
-        return items(on: yesterday, meds: meds, events: events, now: now, calendar: calendar).compactMap { item in
-            guard let med = item.medication, med.nagEnabled, let at = item.scheduledAt else { return nil }
+        [2, 1].flatMap { offset -> [DoseItem] in
+            guard let day = calendar.date(byAdding: .day, value: -offset, to: now) else { return [] }
+            return items(on: day, meds: meds, events: events, now: now, calendar: calendar).compactMap { item in
+                guard let med = item.medication, med.nagEnabled, let at = item.scheduledAt else { return nil }
+                switch item.state {
+                case .snoozed:
+                    return item
+                case .missed:
+                    let nagEnd = NagConfig.resolved(for: med).nagEnd(for: med, occurrence: at)
+                    return nagEnd > now || ultraActive(med: med, occurrence: at, now: now, calendar: calendar)
+                        ? item.with(state: .overdue) : nil
+                default:
+                    return nil
+                }
+            }
+        }
+    }
+
+    /// When the ultra alarm goes off for this dose if it isn't taken or skipped, or nil if it never will.
+    static func ultraDeadline(for item: DoseItem, calendar: Calendar = .current) -> Date? {
+        guard let med = item.medication, let at = item.scheduledAt else { return nil }
+        let ultra = UltraConfig.resolved(for: med)
+        return ultra.enabled ? ultra.deadline(after: at, calendar: calendar) : nil
+    }
+
+    private static func ultraActive(med: Medication, occurrence: Date, now: Date, calendar: Calendar) -> Bool {
+        let ultra = UltraConfig.resolved(for: med)
+        guard ultra.enabled, let deadline = ultra.deadline(after: occurrence, calendar: calendar) else { return false }
+        return deadline <= now && deadline.addingTimeInterval(UltraConfig.cap) > now
+    }
+
+    /// The ultra alarm the user should know about right now: one already ringing, or the next one
+    /// that will go off for a dose that's already due.
+    struct UltraStatus {
+        let deadline: Date
+        let medNames: [String]
+        var isRinging: Bool { deadline <= .now }
+    }
+
+    static func ultraStatus(for items: [DoseItem], now: Date = .now, calendar: Calendar = .current) -> UltraStatus? {
+        var groups: [Date: [String]] = [:]
+        for item in items {
             switch item.state {
-            case .snoozed:
-                return item
-            case .missed:
-                let end = NagConfig.resolved(for: med).nagEnd(for: med, occurrence: at)
-                return end > now ? item.with(state: .overdue) : nil
-            default:
-                return nil
+            case .due, .overdue, .snoozed: break
+            default: continue
+            }
+            guard let deadline = ultraDeadline(for: item, calendar: calendar),
+                  deadline.addingTimeInterval(UltraConfig.cap) > now else { continue }
+            if groups[deadline]?.contains(item.medName) != true { groups[deadline, default: []].append(item.medName) }
+        }
+        guard let deadline = groups.keys.min(), let names = groups[deadline] else { return nil }
+        return UltraStatus(deadline: deadline, medNames: names)
+    }
+
+    /// Doses already due (today, or carried over from earlier) that aren't taken or skipped yet.
+    static func untakenDue(meds: [Medication], events: [DoseEvent], now: Date = .now,
+                           calendar: Calendar = .current) -> [DoseItem] {
+        let today = items(on: now, meds: meds, events: events, now: now, calendar: calendar)
+        return (carryOver(meds: meds, events: events, now: now, calendar: calendar) + today).filter { item in
+            switch item.state {
+            case .due, .overdue, .snoozed: true
+            default: false
             }
         }
     }

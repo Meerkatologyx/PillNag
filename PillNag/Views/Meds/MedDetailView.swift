@@ -108,6 +108,7 @@ struct MedDetailView: View {
 
     private var nagSummary: some View {
         let config = NagConfig.resolved(for: med)
+        let ultra = UltraConfig.resolved(for: med)
         let custom = med.nagIntervalOverride != nil || med.maxNagsOverride != nil || med.nagUntilTakenOverride != nil
             || med.snoozeOverride != nil || med.soundOverride != nil
         return HStack(spacing: 14) {
@@ -119,7 +120,8 @@ struct MedDetailView: View {
                 Text(med.nagEnabled ? (custom ? "Custom nagging" : "Default nagging") : "Nagging off")
                     .font(.headline)
                 if med.nagEnabled && med.scheduleKind != .asNeeded {
-                    Text("\(config.summary) · \(config.snoozeMinutes) min snooze · \(config.sound.title)")
+                    Text("\(config.summary) · \(config.snoozeMinutes) min snooze · \(config.sound.title)"
+                         + (ultra.enabled ? " · \(ultra.summary)" : ""))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

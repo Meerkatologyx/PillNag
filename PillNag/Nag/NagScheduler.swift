@@ -16,12 +16,20 @@ struct PlannedNag {
     let followUps: Int
     let untilTaken: Bool
     let sound: AlarmSound
+    /// Non-empty for an ultra alarm: every med it is about (one ultra alarm covers all of them).
+    var ultraMeds: [String] = []
+
+    var isUltra: Bool { !ultraMeds.isEmpty }
+
+    static func ultraKey(_ deadline: Date) -> String { "ultra|\(Int(deadline.timeIntervalSince1970))" }
 
     var title: String {
-        index == 0 ? "Time for \(medName)" : "Still need \(medName)"
+        if isUltra { return "TAKE \(ultraMeds.formatted(.list(type: .and)).uppercased()) NOW" }
+        return index == 0 ? "Time for \(medName)" : "Still need \(medName)"
     }
 
     var body: String {
+        if isUltra { return "Not taken by \(scheduledAt.shortTime). This won't stop until you mark it taken in PillNag." }
         let dose = medDose.isEmpty ? "" : "\(medDose) · "
         if index == 0 { return "\(dose)scheduled for \(scheduledAt.shortTime)" }
         if untilTaken { return "\(dose)due \(scheduledAt.shortTime) · reminder \(index)" }
@@ -78,7 +86,12 @@ final class NagScheduler {
         guard !meds.isEmpty else { return [] }
 
         let configs = Dictionary(uniqueKeysWithValues: meds.map { ($0.id, NagConfig.resolved(for: $0)) })
-        let longestChain = configs.values.map { $0.untilTaken ? NagConfig.untilTakenCap : $0.chainDuration }.max() ?? 0
+        let ultras = Dictionary(uniqueKeysWithValues: meds.map { ($0.id, UltraConfig.resolved(for: $0)) })
+        var longestChain = configs.values.map { $0.untilTaken ? NagConfig.untilTakenCap : $0.chainDuration }.max() ?? 0
+        if ultras.values.contains(where: \.enabled) {
+            // A dose can be up to a day before its deadline, and the ultra chain runs up to a day after it.
+            longestChain = max(longestChain, 86_400 + UltraConfig.cap)
+        }
         let windowStart = now.addingTimeInterval(-longestChain - 60)
         let earliest = now.addingTimeInterval(2)
         let windowEnd = now.addingTimeInterval(Self.horizon)
@@ -88,8 +101,11 @@ final class NagScheduler {
         let byKey = DoseBoard.eventsByKey(events)
 
         var planned: [PlannedNag] = []
+        // Untaken doses per ultra deadline. Snoozing doesn't count: only taken or skipped does.
+        var ultraGroups: [Date: [(med: Medication, occurrence: Date)]] = [:]
         for med in meds {
             guard let config = configs[med.id] else { continue }
+            let ultra = ultras[med.id]
             for occurrence in med.occurrences(from: windowStart, to: windowEnd) {
                 let key = DoseKey.make(med.id, occurrence)
                 var base = occurrence
@@ -99,6 +115,16 @@ final class NagScheduler {
                     case .snoozed: base = max(occurrence, event.snoozedUntil ?? occurrence)
                     }
                 }
+
+                // Once the ultra alarm starts, it replaces this dose's normal nags.
+                var regularEnd = windowEnd
+                if let ultra, ultra.enabled, let deadline = ultra.deadline(after: occurrence) {
+                    regularEnd = min(regularEnd, deadline)
+                    if deadline.addingTimeInterval(UltraConfig.cap) > earliest, deadline < windowEnd {
+                        ultraGroups[deadline, default: []].append((med, occurrence))
+                    }
+                }
+
                 let step = TimeInterval(config.intervalMinutes * 60)
                 func add(_ index: Int, at fire: Date) {
                     planned.append(PlannedNag(doseKey: key, medID: med.id, medName: med.name, medDose: med.dose,
@@ -109,7 +135,7 @@ final class NagScheduler {
 
                 if config.untilTaken {
                     // Endless chain: every `step` until the next dose takes over (or the cap), within the horizon.
-                    let end = min(config.nagEnd(for: med, occurrence: occurrence), windowEnd)
+                    let end = min(config.nagEnd(for: med, occurrence: occurrence), regularEnd)
                     var index = base > earliest ? 0 : Int(ceil(earliest.timeIntervalSince(base) / step))
                     while true {
                         let fire = base.addingTimeInterval(Double(index) * step)
@@ -120,21 +146,48 @@ final class NagScheduler {
                 } else {
                     for index in 0...config.maxFollowUps {
                         let fire = base.addingTimeInterval(Double(index) * step)
-                        guard fire > earliest else { continue }
+                        guard fire > earliest, fire < regularEnd else { continue }
                         add(index, at: fire)
                     }
                 }
             }
         }
+
+        // One ultra chain per deadline, naming every med still untaken: rings every minute from the
+        // deadline until all of them are taken or skipped (re-planned after each Stop).
+        for (deadline, doses) in ultraGroups {
+            let sorted = doses.sorted { $0.occurrence < $1.occurrence }
+            var names: [String] = []
+            for dose in sorted where !names.contains(dose.med.name) { names.append(dose.med.name) }
+            guard let first = sorted.first else { continue }
+            let end = min(deadline.addingTimeInterval(UltraConfig.cap), windowEnd)
+            var index = deadline > earliest ? 0 : Int(ceil(earliest.timeIntervalSince(deadline) / UltraConfig.interval))
+            var count = 0
+            while count < Self.ultraBookAhead {
+                let fire = deadline.addingTimeInterval(Double(index) * UltraConfig.interval)
+                if fire >= end { break }
+                planned.append(PlannedNag(doseKey: PlannedNag.ultraKey(deadline), medID: first.med.id,
+                                          medName: first.med.name, medDose: first.med.dose,
+                                          colorHex: first.med.colorHex, scheduledAt: deadline, fireDate: fire,
+                                          index: index, followUps: 0, untilTaken: true,
+                                          sound: UltraConfig.sound, ultraMeds: names))
+                index += 1
+                count += 1
+            }
+        }
         return planned.sorted { $0.fireDate < $1.fireDate }
     }
 
-    /// Picks up to `limit` nags. Every dose's first alarm gets a slot before any follow-up,
-    /// so a long or endless chain can't crowd out upcoming doses.
+    /// Ultra alarms booked ahead per deadline (one a minute). Pressing Stop books more.
+    static let ultraBookAhead = 60
+
+    /// Picks up to `limit` nags. Every dose's first alarm gets a slot first, then ultra alarms,
+    /// then follow-ups, so a long or endless chain can't crowd out upcoming doses or the ultra alarm.
     static func select(_ planned: [PlannedNag], limit: Int) -> [PlannedNag] {
-        let firsts = planned.filter { $0.index == 0 }.prefix(limit)
-        let followUps = planned.filter { $0.index > 0 }.prefix(max(0, limit - firsts.count))
-        return (Array(firsts) + followUps).sorted { $0.fireDate < $1.fireDate }
+        let firsts = planned.filter { !$0.isUltra && $0.index == 0 }.prefix(limit)
+        let ultra = planned.filter(\.isUltra).prefix(max(0, limit - firsts.count))
+        let followUps = planned.filter { !$0.isUltra && $0.index > 0 }.prefix(max(0, limit - firsts.count - ultra.count))
+        return (Array(firsts) + ultra + followUps).sorted { $0.fireDate < $1.fireDate }
     }
 
     private func performReschedule() async {
