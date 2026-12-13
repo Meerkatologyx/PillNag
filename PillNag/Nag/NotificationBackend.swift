@@ -41,10 +41,14 @@ enum NotificationBackend {
         center.removePendingNotificationRequests(withIdentifiers: ids)
     }
 
+    /// Adds (or replaces, by identifier) every wanted nag first, then removes the ones no longer
+    /// wanted, so a pass interrupted by iOS never leaves a gap.
     static func replaceAll(with nags: [PlannedNag]) async {
-        await removeAllPendingNags()
         let calendar = Calendar.current
+        var wanted = Set<String>()
         for nag in nags {
+            let identifier = "\(idPrefix)\(nag.doseKey)#\(nag.index)"
+            wanted.insert(identifier)
             let content = UNMutableNotificationContent()
             content.title = nag.title
             content.body = nag.body
@@ -55,10 +59,20 @@ enum NotificationBackend {
             content.userInfo = ["doseKey": nag.doseKey]
             let components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: nag.fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-            let request = UNNotificationRequest(identifier: "\(idPrefix)\(nag.doseKey)#\(nag.index)",
-                                                content: content, trigger: trigger)
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
             try? await center.add(request)
         }
+        let stale = await center.pendingNotificationRequests().map(\.identifier)
+            .filter { $0.hasPrefix(idPrefix) && !wanted.contains($0) }
+        center.removePendingNotificationRequests(withIdentifiers: stale)
+    }
+
+    /// When the next pending nag notification will fire, if any.
+    static func nextFireDate() async -> Date? {
+        await center.pendingNotificationRequests()
+            .filter { $0.identifier.hasPrefix(idPrefix) }
+            .compactMap { ($0.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate() }
+            .min()
     }
 
     /// Clears already-delivered nags for a dose from Notification Center.

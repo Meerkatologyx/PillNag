@@ -22,6 +22,7 @@ struct SettingsView: View {
     @State private var alarmState: AlarmManager.AuthorizationState = .notDetermined
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var scheduledSummary = ""
+    @State private var nextAlert: Date?
 
     var body: some View {
         NavigationStack {
@@ -178,6 +179,15 @@ struct SettingsView: View {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                 }
             }
+            LabeledContent {
+                if let nextAlert {
+                    Text(nextAlert.formatted(.dateTime.weekday(.abbreviated).hour().minute()))
+                } else {
+                    Text("None booked").foregroundStyle(.orange)
+                }
+            } label: {
+                Label("Next alert", systemImage: "alarm")
+            }
             Button {
                 Task {
                     await NagScheduler.shared.rescheduleAll()
@@ -251,6 +261,7 @@ struct SettingsView: View {
     private func refreshStatus() async {
         alarmState = AlarmBackend.authorizationState
         notificationStatus = await NotificationBackend.authorizationStatus()
+        nextAlert = AlarmBackend.isAuthorized ? AlarmBackend.nextFireDate : await NotificationBackend.nextFireDate()
         let scheduler = NagScheduler.shared
         withAnimation {
             scheduledSummary = "\(scheduler.lastScheduledCount) via \(scheduler.lastBackend.rawValue)"

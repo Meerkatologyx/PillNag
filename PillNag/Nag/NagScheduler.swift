@@ -1,5 +1,6 @@
 import Foundation
 import SwiftData
+import UIKit
 import os
 
 /// One alert in a nag chain: index 0 rings at the dose time, 1…n are follow-ups.
@@ -38,8 +39,10 @@ final class NagScheduler {
     static let horizon: TimeInterval = 36 * 3600
 
     private let log = Logger(subsystem: "com.pillnag.app", category: "NagScheduler")
-    private var isRunning = false
-    private var needsRerun = false
+    /// The newest pass, and whether it has started. A pass that hasn't started yet will read the
+    /// latest data, so later callers join it instead of queueing another.
+    private var tail: Task<Void, Never>?
+    private var tailStarted = true
 
     private(set) var lastScheduledCount = 0
     private(set) var lastBackend: Backend = .none
@@ -50,14 +53,22 @@ final class NagScheduler {
         Task { await rescheduleAll() }
     }
 
+    /// Returns only once a pass that saw the caller's changes has finished. App Intents rely on this:
+    /// when `perform()` returns, iOS may suspend the app, so returning early could freeze a pass halfway.
     func rescheduleAll() async {
-        if isRunning { needsRerun = true; return }
-        isRunning = true
-        repeat {
-            needsRerun = false
-            await performReschedule()
-        } while needsRerun
-        isRunning = false
+        if let tail, !tailStarted {
+            await tail.value
+            return
+        }
+        let previous = tail
+        tailStarted = false
+        let pass = Task {
+            await previous?.value
+            self.tailStarted = true
+            await self.performReschedule()
+        }
+        tail = pass
+        await pass.value
     }
 
     func plan(now: Date = .now) -> [PlannedNag] {
@@ -127,6 +138,12 @@ final class NagScheduler {
     }
 
     private func performReschedule() async {
+        // Ask for extra time in case the app is backgrounded (or was woken by an alarm button) mid-pass.
+        let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "PillNag.reschedule")
+        defer {
+            if backgroundTask != .invalid { UIApplication.shared.endBackgroundTask(backgroundTask) }
+        }
+
         let planned = plan()
         if AlarmBackend.isAuthorized {
             await NotificationBackend.removeAllPendingNags()

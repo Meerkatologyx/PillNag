@@ -16,7 +16,9 @@ struct DoseAlarmMetadata: AlarmMetadata {
 @MainActor
 enum AlarmBackend {
     static let maxScheduled = 96
-    private static let registryKey = "alarm.registry"
+    /// How many of the soonest missing alarms are booked before any stale alarm is cancelled.
+    private static let bookFirst = 8
+    private static let registryKey = "alarm.registry.v2"
     private static let log = Logger(subsystem: "com.pillnag.app", category: "AlarmBackend")
 
     static var authorizationState: AlarmManager.AuthorizationState {
@@ -35,38 +37,83 @@ enum AlarmBackend {
         }
     }
 
-    /// alarm UUID string → doseKey, so ringing alarms can be matched to doses.
+    /// alarm UUID string → signature of the nag it was booked for (see `signature`).
     private static var registry: [String: String] {
         get { UserDefaults.standard.dictionary(forKey: registryKey) as? [String: String] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: registryKey) }
     }
 
+    /// Everything that affects how an alarm rings. Same signature = the booked alarm can be kept.
+    private static func signature(_ nag: PlannedNag, tintHex: String) -> String {
+        [nag.doseKey, String(Int(nag.fireDate.timeIntervalSince1970)), String(nag.index),
+         nag.sound.rawValue, tintHex, nag.title].joined(separator: "@")
+    }
+
+    private static func doseKey(fromSignature sig: String) -> String {
+        sig.components(separatedBy: "@").first ?? ""
+    }
+
+    private static func fireDate(fromSignature sig: String) -> Date? {
+        let parts = sig.components(separatedBy: "@")
+        guard parts.count > 1, let secs = Double(parts[1]) else { return nil }
+        return Date(timeIntervalSince1970: secs)
+    }
+
+    /// Brings the booked alarms in line with `nags` by changing only what differs.
+    ///
+    /// iOS can suspend the app at any point while this runs (it often runs from an alarm button in
+    /// the background), so it never cancels first: the soonest missing alarms are booked before any
+    /// stale one is removed, and the registry is saved after every change. An interrupted pass can
+    /// leave a duplicate or a stale alarm, never a gap; the next pass tidies up.
     static func replaceAll(with nags: [PlannedNag]) async {
         let manager = AlarmManager.shared
-        let existing = (try? manager.alarms) ?? []
-        var newRegistry: [String: String] = [:]
-        let oldRegistry = registry
-
-        // Leave anything currently ringing alone; the user's action on it (or a dose action) stops it.
-        for alarm in existing {
-            if alarm.state == .alerting {
-                if let key = oldRegistry[alarm.id.uuidString] { newRegistry[alarm.id.uuidString] = key }
-            } else {
-                try? manager.cancel(id: alarm.id)
-            }
-        }
-
         let tint = Theme.storedAccentColor
-        for nag in nags {
-            let id = UUID()
-            do {
-                _ = try await manager.schedule(id: id, configuration: configuration(for: nag, tint: tint))
-                newRegistry[id.uuidString] = nag.doseKey
-            } catch {
-                log.error("Failed to schedule alarm: \(error.localizedDescription)")
+        let tintHex = tint.hexString
+        let existing = (try? manager.alarms) ?? []
+
+        // Forget alarms the system no longer has (already fired or removed).
+        let liveIDs = Set(existing.map(\.id.uuidString))
+        var reg = registry.filter { liveIDs.contains($0.key) }
+        registry = reg
+
+        // Booked, not-ringing alarms by signature. A duplicate signature is left out, so it gets cancelled.
+        var booked: [String: String] = [:]
+        for alarm in existing where alarm.state != .alerting {
+            if let sig = reg[alarm.id.uuidString], booked[sig] == nil {
+                booked[sig] = alarm.id.uuidString
             }
         }
-        registry = newRegistry
+
+        let wanted = nags.map { (nag: $0, sig: signature($0, tintHex: tintHex)) }
+        let wantedSigs = Set(wanted.map(\.sig))
+        let missing = wanted.filter { booked[$0.sig] == nil }   // already soonest-first
+
+        func book(_ items: ArraySlice<(nag: PlannedNag, sig: String)>) async {
+            for item in items {
+                let id = UUID()
+                do {
+                    _ = try await manager.schedule(id: id, configuration: configuration(for: item.nag, tint: tint))
+                    reg[id.uuidString] = item.sig
+                    registry = reg
+                } catch {
+                    log.error("Failed to schedule alarm: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        // 1. Make sure the next few alarms exist before touching anything else.
+        await book(missing.prefix(bookFirst))
+
+        // 2. Cancel stale alarms (changed, snoozed, taken, or unknown). Never a ringing one.
+        let keep = Set(booked.filter { wantedSigs.contains($0.key) }.values)
+        for alarm in existing where alarm.state != .alerting && !keep.contains(alarm.id.uuidString) {
+            try? manager.cancel(id: alarm.id)
+            reg[alarm.id.uuidString] = nil
+            registry = reg
+        }
+
+        // 3. Book the rest.
+        await book(missing.dropFirst(bookFirst))
     }
 
     static func cancelAll() {
@@ -77,20 +124,29 @@ enum AlarmBackend {
         registry = [:]
     }
 
-    /// Silences any ringing alarm belonging to this dose.
+    /// Silences a ringing alarm for this dose. Its booked follow-ups are left to the next reschedule,
+    /// which replaces them safely instead of leaving a gap.
     static func stopAlerting(doseKey: String) {
         let manager = AlarmManager.shared
         let map = registry
-        for alarm in (try? manager.alarms) ?? [] where map[alarm.id.uuidString] == doseKey {
-            if alarm.state == .alerting {
-                try? manager.stop(id: alarm.id)
-            } else {
-                try? manager.cancel(id: alarm.id)
-            }
+        for alarm in (try? manager.alarms) ?? []
+        where alarm.state == .alerting && map[alarm.id.uuidString].map(Self.doseKey(fromSignature:)) == doseKey {
+            try? manager.stop(id: alarm.id)
         }
     }
 
     static var scheduledCount: Int { ((try? AlarmManager.shared.alarms) ?? []).count }
+
+    /// When the next booked alarm will ring, if any.
+    static var nextFireDate: Date? {
+        let map = registry
+        let now = Date.now
+        return ((try? AlarmManager.shared.alarms) ?? [])
+            .filter { $0.state == .scheduled }
+            .compactMap { map[$0.id.uuidString].flatMap(fireDate(fromSignature:)) }
+            .filter { $0 > now }
+            .min()
+    }
 
     private static func configuration(for nag: PlannedNag, tint: Color) -> AlarmManager.AlarmConfiguration<DoseAlarmMetadata> {
         let alert = AlarmPresentation.Alert(
