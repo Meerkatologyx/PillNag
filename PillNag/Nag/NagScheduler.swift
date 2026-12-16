@@ -181,13 +181,31 @@ final class NagScheduler {
     /// Ultra alarms booked ahead per deadline (one a minute). Pressing Stop books more.
     static let ultraBookAhead = 60
 
-    /// Picks up to `limit` nags. Every dose's first alarm gets a slot first, then ultra alarms,
-    /// then follow-ups, so a long or endless chain can't crowd out upcoming doses or the ultra alarm.
+    /// Ultra alarms per deadline that always get a slot, however many follow-ups are waiting.
+    static let ultraGuaranteed = 10
+
+    /// Picks up to `limit` nags (`planned` is soonest-first):
+    /// 1. every dose's first alarm, so a long or endless chain can't crowd out upcoming doses;
+    /// 2. the first few alarms of each ultra deadline, so it always goes off;
+    /// 3. everything else (follow-ups and the rest of the ultra chains) soonest-first, so the next
+    ///    follow-up is never pushed out by alarms hours away.
     static func select(_ planned: [PlannedNag], limit: Int) -> [PlannedNag] {
-        let firsts = planned.filter { !$0.isUltra && $0.index == 0 }.prefix(limit)
-        let ultra = planned.filter(\.isUltra).prefix(max(0, limit - firsts.count))
-        let followUps = planned.filter { !$0.isUltra && $0.index > 0 }.prefix(max(0, limit - firsts.count - ultra.count))
-        return (Array(firsts) + ultra + followUps).sorted { $0.fireDate < $1.fireDate }
+        var chosen: [PlannedNag] = []
+        var rest: [PlannedNag] = []
+        var ultraTaken: [String: Int] = [:]
+        for nag in planned {
+            if !nag.isUltra && nag.index == 0 {
+                chosen.append(nag)
+            } else if nag.isUltra, ultraTaken[nag.doseKey, default: 0] < ultraGuaranteed {
+                ultraTaken[nag.doseKey, default: 0] += 1
+                chosen.append(nag)
+            } else {
+                rest.append(nag)
+            }
+        }
+        chosen = Array(chosen.prefix(limit))
+        chosen += rest.prefix(max(0, limit - chosen.count))
+        return chosen.sorted { $0.fireDate < $1.fireDate }
     }
 
     private func performReschedule() async {
