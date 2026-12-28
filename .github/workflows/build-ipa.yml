@@ -13,7 +13,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    # Keep release builds on Apple Silicon. Use the Intel pool for PRs when ARM runners are saturated.
+    runs-on: ${{ github.event_name == 'pull_request' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -25,8 +26,19 @@ jobs:
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
 
+      - name: Test travel and deadline behavior
+        run: |
+          xcrun swiftc PillNag/Logic/ScheduleClock.swift Tests/TravelTests.swift -o "$RUNNER_TEMP/travel-tests"
+          "$RUNNER_TEMP/travel-tests"
+
       - name: Install XcodeGen
-        run: brew install xcodegen
+        working-directory: ${{ runner.temp }}
+        run: |
+          # The official universal binary avoids compiling Homebrew's formula on Intel.
+          curl -fLsS --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -64,7 +76,14 @@ jobs:
           zip -qry PillNag-unsigned.ipa Payload
           ls -lh PillNag-unsigned.ipa
 
-      - name: Upload IPA
+      - name: Upload IPA for direct download
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/ipa/PillNag-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload ZIP for existing download scripts
         uses: actions/upload-artifact@v7
         with:
           name: PillNag-unsigned-${{ github.run_number }}

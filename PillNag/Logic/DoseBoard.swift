@@ -71,6 +71,35 @@ enum DoseBoard {
         return dict
     }
 
+    /// Read-only projection for reporting. Old upgrades may already be marked complete
+    /// even when some records still have absolute keys. Prefer exact modern matches.
+    static func historyIndex(meds: [Medication], events: [DoseEvent], now: Date,
+                             calendar: Calendar = .current, originalZone: TimeZone? = nil) -> [String: DoseEvent] {
+        var index = eventsByKey(events)
+        let medications = Dictionary(uniqueKeysWithValues: meds.map { ($0.id, $0) })
+        let today = calendar.startOfDay(for: now)
+        var matches: [String: [DoseEvent]] = [:]
+        for event in events {
+            guard event.status != .snoozed, let at = event.scheduledAt,
+                  event.doseKey == DoseKey.make(event.medID, at, local: false),
+                  let med = medications[event.medID], at >= med.scheduleStart,
+                  med.scheduleKind == .daily || med.scheduleKind == .weekdays else { continue }
+            let days = med.scheduleKind == .weekdays ? Set(med.weekdays) : nil
+            guard let slot = ScheduleClock.historicalSlot(at: at, times: med.timesOfDay, weekdays: days,
+                                                          calendar: calendar, originalZone: originalZone),
+                  slot < today, slot >= med.scheduleStart else { continue }
+            let key = med.doseKey(for: slot, calendar: calendar)
+            guard index[key] == nil else { continue }
+            matches[key, default: []].append(event)
+        }
+        for (key, candidates) in matches where candidates.count == 1 {
+            let event = candidates[0]
+            index.removeValue(forKey: event.doseKey)
+            index[key] = event
+        }
+        return index
+    }
+
     static func state(scheduledAt: Date, event: DoseEvent?, now: Date, calendar: Calendar = .current) -> DoseState {
         if let event {
             switch event.status {
@@ -87,16 +116,16 @@ enum DoseBoard {
 
     /// Every dose for the calendar day containing `day`, including as-needed doses taken that day.
     static func items(on day: Date, meds: [Medication], events: [DoseEvent], now: Date = .now,
-                      calendar: Calendar = .current) -> [DoseItem] {
+                      calendar: Calendar = .current, history: [String: DoseEvent]? = nil) -> [DoseItem] {
         let start = calendar.startOfDay(for: day)
         guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return [] }
-        let byKey = eventsByKey(events)
+        let byKey = history ?? eventsByKey(events)
         var seen = Set<String>()
         var items: [DoseItem] = []
 
         for med in meds where !med.isArchived {
             for date in med.occurrences(from: start, to: end, calendar: calendar) {
-                let key = DoseKey.make(med.id, date)
+                let key = med.doseKey(for: date, calendar: calendar)
                 let event = byKey[key]
                 seen.insert(key)
                 items.append(DoseItem(id: key, medication: med, medID: med.id, medName: med.name, medDose: med.dose,
@@ -106,16 +135,16 @@ enum DoseBoard {
         }
 
         // Events that don't match the current schedule: as-needed doses, or doses from an older schedule.
-        for event in events where !seen.contains(event.doseKey) {
-            let anchor = event.scheduledAt ?? event.actionAt
+        for (key, event) in byKey where !seen.contains(key) {
+            let scheduled = DoseKey.parse(key, calendar: calendar)?.scheduledAt ?? event.scheduledAt
+            let anchor = scheduled ?? event.actionAt
             guard anchor >= start, anchor < end, event.status != .snoozed else { continue }
-            seen.insert(event.doseKey)
             let state: DoseState = event.status == .taken ? .taken(at: event.actionAt) : .skipped
             items.append(DoseItem(id: event.doseKey, medication: event.medication, medID: event.medID,
                                   medName: event.medication?.name ?? event.medName,
                                   medDose: event.medication?.dose ?? event.medDose,
                                   colorHex: event.medication?.colorHex ?? event.medColorHex,
-                                  scheduledAt: event.scheduledAt, event: event, state: state))
+                                  scheduledAt: scheduled, event: event, state: state))
         }
 
         return items.sorted { $0.displayTime < $1.displayTime }
@@ -210,7 +239,7 @@ enum DoseBoard {
         var scheduled = 0, taken = 0, skipped = 0
         for med in meds where !med.isArchived {
             for date in med.occurrences(from: start, to: end, calendar: calendar) {
-                let event = byKey[DoseKey.make(med.id, date)]
+                let event = byKey[med.doseKey(for: date, calendar: calendar)]
                 let handled = event.map { $0.status != .snoozed } ?? false
                 guard date <= now || handled else { continue }
                 scheduled += 1
@@ -222,8 +251,8 @@ enum DoseBoard {
     }
 
     static func summaries(days: Int, meds: [Medication], events: [DoseEvent], now: Date = .now,
-                          calendar: Calendar = .current) -> [DaySummary] {
-        let byKey = eventsByKey(events)
+                          calendar: Calendar = .current, history: [String: DoseEvent]? = nil) -> [DaySummary] {
+        let byKey = history ?? historyIndex(meds: meds, events: events, now: now, calendar: calendar)
         let today = calendar.startOfDay(for: now)
         return (0..<days).reversed().compactMap { offset in
             guard let day = calendar.date(byAdding: .day, value: -offset, to: today) else { return nil }
@@ -239,10 +268,11 @@ enum DoseBoard {
     /// Consecutive complete days. Days with nothing scheduled neither extend nor break a streak.
     /// Today counts once it is complete, but an unfinished today never breaks the streak.
     static func streaks(meds: [Medication], events: [DoseEvent], now: Date = .now,
-                        calendar: Calendar = .current, lookbackDays: Int = 365) -> Streaks {
+                        calendar: Calendar = .current, lookbackDays: Int = 365,
+                        history: [String: DoseEvent]? = nil) -> Streaks {
         let active = meds.filter { !$0.isArchived }
         guard let earliest = active.map(\.scheduleStart).min() else { return Streaks(current: 0, best: 0) }
-        let byKey = eventsByKey(events)
+        let byKey = history ?? historyIndex(meds: active, events: events, now: now, calendar: calendar)
         let today = calendar.startOfDay(for: now)
         let firstDay = max(calendar.startOfDay(for: earliest),
                            calendar.date(byAdding: .day, value: -lookbackDays, to: today) ?? today)

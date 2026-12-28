@@ -9,6 +9,11 @@ enum DoseActions {
     /// From an alarm button, notification action, or App Intent.
     static func handleExternal(_ action: Action, doseKey: String) async {
         guard let parsed = DoseKey.parse(doseKey), let med = Persistence.medication(id: parsed.medID) else { return }
+        // A stale notification must never undo a taken or skipped dose.
+        guard !med.isArchived, med.nagEnabled,
+              med.occurrences(from: parsed.scheduledAt, to: parsed.scheduledAt.addingTimeInterval(1)).first == parsed.scheduledAt
+        else { return }
+        if let event = Persistence.event(doseKey: med.doseKey(for: parsed.scheduledAt)), event.status != .snoozed { return }
         switch action {
         case .taken: markTaken(med, scheduledAt: parsed.scheduledAt)
         case .snoozed: snooze(med, scheduledAt: parsed.scheduledAt)
@@ -20,7 +25,7 @@ enum DoseActions {
     static func markTaken(_ med: Medication, scheduledAt: Date?, at date: Date = .now) {
         let context = Persistence.context
         let event: DoseEvent
-        if let scheduledAt, let existing = Persistence.event(doseKey: DoseKey.make(med.id, scheduledAt)) {
+        if let scheduledAt, let existing = Persistence.event(doseKey: med.doseKey(for: scheduledAt)) {
             event = existing
         } else {
             event = DoseEvent(medication: med, scheduledAt: scheduledAt, status: .taken, at: date)
@@ -45,7 +50,7 @@ enum DoseActions {
 
     static func snooze(_ med: Medication, scheduledAt: Date, minutes: Int? = nil) {
         let context = Persistence.context
-        let key = DoseKey.make(med.id, scheduledAt)
+        let key = med.doseKey(for: scheduledAt)
         let event = Persistence.event(doseKey: key) ?? {
             let e = DoseEvent(medication: med, scheduledAt: scheduledAt, status: .snoozed)
             context.insert(e)
@@ -61,7 +66,7 @@ enum DoseActions {
 
     static func skip(_ med: Medication, scheduledAt: Date) {
         let context = Persistence.context
-        let key = DoseKey.make(med.id, scheduledAt)
+        let key = med.doseKey(for: scheduledAt)
         let event = Persistence.event(doseKey: key) ?? {
             let e = DoseEvent(medication: med, scheduledAt: scheduledAt, status: .skipped)
             context.insert(e)

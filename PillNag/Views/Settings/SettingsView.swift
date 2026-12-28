@@ -25,21 +25,45 @@ struct SettingsView: View {
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var scheduledSummary = ""
     @State private var nextAlert: Date?
+    @State private var panel = 0
+    @Environment(\.timeZone) private var timeZone
 
     var body: some View {
         NavigationStack {
             Form {
-                appearanceSection
-                glassSection
-                nagSection
-                ultraSection
-                alertsSection
-                aboutSection
+                Section {
+                    if panel == 1 { GlassPreview() } else { alertSummary }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+                Section {
+                    Picker("Settings", selection: $panel) {
+                        Text("Reminders").tag(0)
+                        Text("Style").tag(1)
+                        Text("System").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                if panel == 0 {
+                    ultraSection
+                    nagSection
+                } else if panel == 1 {
+                    appearanceSection
+                    glassSection
+                } else {
+                    alertsSection
+                    aboutSection
+                }
             }
             .scrollContentBackground(.hidden)
             .background { AppBackground() }
             .navigationTitle("Settings")
-            .task { await refreshStatus() }
+            .task(id: timeZone.identifier) {
+                await NagScheduler.shared.rescheduleAll()
+                await refreshStatus()
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { Task { await refreshStatus() } }
             }
@@ -49,9 +73,35 @@ struct SettingsView: View {
             .onChange(of: snooze) { reschedule() }
             .onChange(of: soundRaw) { reschedule() }
             .onChange(of: accentRaw) { reschedule() }
-            .onChange(of: ultraEnabled) { reschedule() }
-            .onChange(of: ultraDeadline) { reschedule() }
+            .onChange(of: ultraEnabled) { _, enabled in
+                if enabled { UserDefaults.standard.set(Date.now, forKey: SettingsKey.ultraEnabledAt) }
+                reschedule()
+            }
+            .onChange(of: ultraDeadline) {
+                UserDefaults.standard.set(Date.now, forKey: SettingsKey.ultraEnabledAt)
+                reschedule()
+            }
         }
+    }
+
+    private var alertSummary: some View {
+        HStack(spacing: 16) {
+            Image(systemName: nextAlert == nil ? "bell.slash" : "alarm.fill")
+                .font(.title)
+                .foregroundStyle(theme.accent)
+                .frame(width: 58, height: 58)
+                .background(theme.accent.opacity(0.14), in: .circle)
+            VStack(alignment: .leading, spacing: 4) {
+                Eyebrow("Next alert")
+                Text(nextAlert?.formatted(.dateTime.weekday(.abbreviated).hour().minute()) ?? "None booked")
+                    .font(.system(.title2, design: .rounded, weight: .bold))
+                Text(timeZone.identifier.replacingOccurrences(of: "_", with: " "))
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .cardGlass(cornerRadius: 28)
     }
 
     // MARK: Appearance
@@ -119,9 +169,7 @@ struct SettingsView: View {
             }
             .disabled(glassTintRaw == GlassTintChoice.clear.rawValue)
 
-            GlassPreview()
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+
         } header: {
             Text("Liquid Glass")
         }
@@ -186,7 +234,7 @@ struct SettingsView: View {
         } header: {
             Text("Ultra alarm")
         } footer: {
-            Text("If a dose still isn't taken or skipped by this time, a siren with no Snooze rings every minute until you mark it in the app. Doses due after this time count toward the next day's deadline. Individual meds can turn it on or off. Tip: the \u{201C}Has Untaken Doses\u{201D} action in Shortcuts lets an automation flash your flashlight too.")
+            Text("Uses local time. For doses still unlogged at the deadline, the siren repeats every minute without Snooze until you mark them taken or skipped. Re-enabling starts with the next deadline. Individual medications can override this setting.")
         }
     }
 
@@ -244,6 +292,7 @@ struct SettingsView: View {
         Section("About") {
             LabeledContent("Version", value: appVersion)
             LabeledContent("Data", value: "Stored only on this iPhone")
+            LabeledContent("Shortcuts", value: "Has Untaken Doses")
         }
     }
 
@@ -284,9 +333,8 @@ struct SettingsView: View {
     }
 
     private func reschedule() {
-        NagScheduler.shared.requestReschedule()
         Task {
-            try? await Task.sleep(for: .seconds(1))
+            await NagScheduler.shared.rescheduleAll()
             await refreshStatus()
         }
     }
@@ -352,8 +400,9 @@ private struct GlassPreview: View {
 
     var body: some View {
         ZStack {
-            AppBackground()
-                .clipShape(.rect(cornerRadius: 24))
+            LinearGradient(colors: [theme.accent.opacity(0.65), .cyan.opacity(0.4), .orange.opacity(0.45)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .clipShape(.rect(cornerRadius: 28))
             GlassEffectContainer(spacing: 16) {
                 HStack(spacing: 16) {
                     Image(systemName: "pills.fill")

@@ -5,64 +5,47 @@ struct WelcomeView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
-    @State private var appeared = false
     @State private var working = false
 
     var body: some View {
-        ZStack {
-            AppBackground()
-            VStack(spacing: 28) {
-                Spacer()
-                PillView(shape: .capsule, color: Color(hex: "#FF5E78"), secondary: Color(hex: "#FAFAFF"), size: 120)
-                    .frame(width: 160, height: 160)
-                    .glassEffect(.regular.tint(theme.accent.opacity(0.2)), in: .circle)
-                    .scaleEffect(appeared ? 1 : 0.6)
-                    .rotationEffect(.degrees(appeared ? 0 : -30))
-                    .opacity(appeared ? 1 : 0)
-
-                VStack(spacing: 8) {
-                    Text("PillNag").font(.largeTitle.bold())
-                    Text("The medication reminder that doesn't take \"later\" for an answer.")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                DoseDial(tint: theme.accent, size: 132, minute: 8) {
+                    PillView(shape: .capsule, color: theme.accent, secondary: .white, size: 94)
                 }
-                .opacity(appeared ? 1 : 0)
-                .offset(y: appeared ? 0 : 20)
-
-                GlassEffectContainer(spacing: 12) {
-                    VStack(spacing: 12) {
-                        feature("alarm.waves.left.and.right.fill", "Real alarms", "Rings like a clock alarm at dose time — even on silent.")
-                        feature("repeat", "Escalating nags", "Keeps ringing every few minutes until you mark it taken in the app.")
-                        feature("flame.fill", "Streaks & history", "See what you took, missed, and how long you've kept it up.")
-                    }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 16)
+                VStack(alignment: .leading, spacing: 8) {
+                    Eyebrow("Welcome to PillNag")
+                    Text("Your day, one dose at a time.")
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
                 }
-                .opacity(appeared ? 1 : 0)
-                .offset(y: appeared ? 0 : 30)
-
-                Spacer()
-
-                VStack(spacing: 12) {
-                    Button {
-                        Task { await enable() }
-                    } label: {
-                        Label(working ? "Asking…" : "Enable Alarms", systemImage: "alarm.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(working)
-
-                    Button("Not now") { finish() }
-                        .buttonStyle(.glass)
+                VStack(spacing: 0) {
+                    feature("alarm.fill", "Set reminders", "Alarms can ring through Silent mode and Focus.")
+                    Divider().padding(.leading, 62)
+                    feature("repeat", "Choose follow-ups", "Set how often to repeat or snooze an alert.")
+                    Divider().padding(.leading, 62)
+                    feature("lock.fill", "Keep a private log", "Your medication history stays on this iPhone.")
                 }
+                .cardGlass(cornerRadius: 30)
             }
             .padding(24)
         }
-        .onAppear {
-            withAnimation(.spring(response: 0.8, dampingFraction: 0.7).delay(0.1)) { appeared = true }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 12) {
+                Button {
+                    Task { await enable() }
+                } label: {
+                    Label(working ? "Requesting access…" : "Enable alarms", systemImage: "bell.fill")
+                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+                }
+                .buttonStyle(.glassProminent)
+                Button("Not now") { finish() }.buttonStyle(.glass)
+            }
+            .disabled(working)
+            .padding()
         }
+        .background { AppBackground() }
     }
 
     private func feature(_ symbol: String, _ title: String, _ detail: String) -> some View {
@@ -78,7 +61,6 @@ struct WelcomeView: View {
             Spacer(minLength: 0)
         }
         .padding(14)
-        .cardGlass(cornerRadius: 20)
     }
 
     private func enable() async {

@@ -3,6 +3,7 @@ import ActivityKit
 import UserNotifications
 
 enum SettingsKey {
+    static let historyZone = "history.originalTimeZone"
     static let nagInterval = "nag.intervalMinutes"
     static let maxNags = "nag.maxFollowUps"
     static let untilTaken = "nag.untilTaken"
@@ -10,6 +11,7 @@ enum SettingsKey {
     static let sound = "nag.sound"
     static let ultraEnabled = "ultra.enabled"
     static let ultraDeadline = "ultra.deadlineMinutes"
+    static let ultraEnabledAt = "ultra.enabledAt"
     static let accent = "theme.accent"
     static let glassTint = "theme.glassTint"
     static let glassStrength = "theme.glassStrength"
@@ -118,6 +120,7 @@ struct UltraConfig {
     var enabled: Bool
     /// Time of day, minutes after midnight.
     var deadlineMinutes: Int
+    var enabledAt: Date?
 
     /// How often the ultra alarm rings again after Stop.
     static let interval: TimeInterval = 60
@@ -129,14 +132,20 @@ struct UltraConfig {
         let d = UserDefaults.standard
         return UltraConfig(
             enabled: d.object(forKey: SettingsKey.ultraEnabled) as? Bool ?? NagDefaults.ultraEnabled,
-            deadlineMinutes: d.object(forKey: SettingsKey.ultraDeadline) as? Int ?? NagDefaults.ultraDeadline
+            deadlineMinutes: d.object(forKey: SettingsKey.ultraDeadline) as? Int ?? NagDefaults.ultraDeadline,
+            enabledAt: d.object(forKey: SettingsKey.ultraEnabledAt) as? Date
         )
     }
 
     static func resolved(for med: Medication?) -> UltraConfig {
         var config = global
         guard let med else { return config }
-        if let v = med.ultraEnabledOverride { config.enabled = v }
+        if let v = med.ultraEnabledOverride {
+            config.enabled = v
+            config.enabledAt = med.ultraEnabledAt
+        } else if let start = med.ultraEnabledAt {
+            config.enabledAt = max(start, config.enabledAt ?? .distantPast)
+        }
         if let v = med.ultraDeadlineOverride { config.deadlineMinutes = v }
         config.deadlineMinutes = min(max(0, config.deadlineMinutes), 24 * 60 - 1)
         if !med.nagEnabled || med.scheduleKind == .asNeeded { config.enabled = false }
@@ -145,13 +154,7 @@ struct UltraConfig {
 
     /// The first deadline strictly after a dose time. A dose due after the deadline belongs to the next day's.
     func deadline(after occurrence: Date, calendar: Calendar = .current) -> Date? {
-        let hour = deadlineMinutes / 60, minute = deadlineMinutes % 60
-        let day = calendar.startOfDay(for: occurrence)
-        if let sameDay = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day), sameDay > occurrence {
-            return sameDay
-        }
-        guard let nextDay = calendar.date(byAdding: .day, value: 1, to: day) else { return nil }
-        return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: nextDay)
+        ScheduleClock.deadline(after: occurrence, minutes: deadlineMinutes, calendar: calendar, enabledAt: enabledAt)
     }
 
     var deadlineText: String { Date.atMinutes(deadlineMinutes).formatted(date: .omitted, time: .shortened) }

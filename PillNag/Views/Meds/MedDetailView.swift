@@ -6,11 +6,11 @@ struct MedDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Bindable var med: Medication
+    @AppStorage(SettingsKey.historyZone) private var historyZone = ""
     @Query(sort: \DoseEvent.actionAt, order: .reverse) private var allEvents: [DoseEvent]
 
     @State private var showEdit = false
     @State private var showRefill = false
-    @State private var heroAppeared = false
     @State private var takeTick = 0
 
     private var events: [DoseEvent] { allEvents.filter { $0.medID == med.id } }
@@ -20,8 +20,10 @@ struct MedDetailView: View {
         ScrollView {
             VStack(spacing: 16) {
                 hero
-                stats
                 actionRow
+                SectionTitle("At a glance", trailing: "Last 7 days")
+                stats
+                SectionTitle("Reminders")
                 nagSummary
                 if !med.notes.isEmpty { notesCard }
                 recent
@@ -30,7 +32,7 @@ struct MedDetailView: View {
             .padding(.bottom, 32)
         }
         .background { AppBackground() }
-        .navigationTitle(med.name)
+        .navigationTitle("Medication")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -40,40 +42,38 @@ struct MedDetailView: View {
         .sheet(isPresented: $showEdit) { MedEditorView(med: med, onDelete: deleteMed) }
         .sheet(isPresented: $showRefill) { RefillSheet(med: med) }
         .sensoryFeedback(.success, trigger: takeTick)
-        .onAppear {
-            withAnimation(.spring(response: 0.7, dampingFraction: 0.6)) { heroAppeared = true }
-        }
     }
 
     private var hero: some View {
-        VStack(spacing: 12) {
-            PillView(med: med, size: 110)
-                .frame(width: 150, height: 150)
-                .glassEffect(.regular.tint(med.color.opacity(0.22)), in: .circle)
-                .scaleEffect(heroAppeared ? 1 : 0.7)
-                .rotationEffect(.degrees(heroAppeared ? 0 : -25))
-            Text(med.name).font(.largeTitle.bold())
-            if !med.dose.isEmpty {
-                Text(med.dose).font(.title3).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 16) {
+                DoseDial(tint: med.color, size: 88) { PillView(med: med, size: 58) }
+                VStack(alignment: .leading, spacing: 6) {
+                    Eyebrow(med.isArchived ? "Archived" : med.scheduleKind.title)
+                    Text(med.name).font(.system(.title, design: .rounded, weight: .bold))
+                    if !med.dose.isEmpty { Text(med.dose).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
             }
+            Divider()
             Label(med.scheduleSummary, systemImage: med.scheduleKind.symbol)
-                .font(.subheadline)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .capsuleGlass()
+                .font(.subheadline.weight(.medium))
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
+        .padding(18)
+        .cardGlass(cornerRadius: 30)
     }
 
     private var stats: some View {
-        let summaries = DoseBoard.summaries(days: 7, meds: [med], events: events)
+        let now = Date.now
+        let history = DoseBoard.historyIndex(meds: [med], events: events, now: now,
+                                             originalZone: TimeZone(identifier: historyZone))
+        let summaries = DoseBoard.summaries(days: 7, meds: [med], events: events, now: now, history: history)
         let scheduled = summaries.reduce(0) { $0 + $1.scheduled }
         let taken = summaries.reduce(0) { $0 + $1.taken }
         let adherence = scheduled == 0 ? "—" : "\(Int((Double(taken) / Double(scheduled) * 100).rounded()))%"
-        let streak = DoseBoard.streaks(meds: [med], events: events).current
+        let streak = DoseBoard.streaks(meds: [med], events: events, now: now, history: history).current
 
-        return HStack(spacing: 12) {
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
             if med.tracksSupply {
                 StatTile(title: med.daysOfSupplyLeft.map { "left · ~\($0)d" } ?? "left",
                          value: "\(med.pillsRemaining)", symbol: "shippingbox.fill",
@@ -117,7 +117,7 @@ struct MedDetailView: View {
                 .foregroundStyle(med.nagEnabled ? theme.accent : .secondary)
                 .frame(width: 36)
             VStack(alignment: .leading, spacing: 3) {
-                Text(med.nagEnabled ? (custom ? "Custom nagging" : "Default nagging") : "Nagging off")
+                Text(med.scheduleKind == .asNeeded ? "As needed" : med.nagEnabled ? (custom ? "Custom nagging" : "Default nagging") : "Nagging off")
                     .font(.headline)
                 if med.nagEnabled && med.scheduleKind != .asNeeded {
                     Text("\(config.summary) · \(config.snoozeMinutes) min snooze · \(config.sound.title)"
@@ -144,8 +144,8 @@ struct MedDetailView: View {
 
     private var recent: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionTitle("Recent")
-            if events.isEmpty {
+            SectionTitle("Activity")
+            if shownEvents.isEmpty {
                 Text("Nothing logged yet.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -188,7 +188,7 @@ struct EventRow: View {
     }
 
     private var detail: String {
-        if let scheduled = event.scheduledAt {
+        if let scheduled = event.localScheduledAt {
             return "Scheduled \(scheduled.shortTime) · logged \(event.actionAt.shortTime)"
         }
         return "As needed · \(event.actionAt.shortTime)"
