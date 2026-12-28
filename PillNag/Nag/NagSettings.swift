@@ -3,6 +3,7 @@ import ActivityKit
 import UserNotifications
 
 enum SettingsKey {
+    static let historyZone = "history.originalTimeZone"
     static let nagInterval = "nag.intervalMinutes"
     static let maxNags = "nag.maxFollowUps"
     static let untilTaken = "nag.untilTaken"

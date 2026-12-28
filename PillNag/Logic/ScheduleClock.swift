@@ -25,6 +25,31 @@ enum DoseKey {
 }
 
 enum ScheduleClock {
+    /// Legacy records contain an instant but no source zone. Search for the corresponding
+    /// wall time in the civil offset range, including slots on the adjacent calendar day.
+    /// This is only for history. Never infer that a live reminder should be cancelled.
+    static func historicalSlot(at instant: Date, times: [Int], weekdays: Set<Int>?,
+                               calendar: Calendar, originalZone: TimeZone? = nil) -> Date? {
+        var utc = calendar
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = utc.startOfDay(for: instant)
+        var match: Date?
+        for minutes in Set(times) {
+            for day in -1...1 {
+                let wall = midnight.addingTimeInterval(TimeInterval(day * 86400 + minutes * 60))
+                let offset = Int(wall.timeIntervalSince(instant).rounded())
+                guard (-12 * 3600...14 * 3600).contains(offset), offset.isMultiple(of: 900),
+                      weekdays?.contains(utc.component(.weekday, from: wall)) != false else { continue }
+                if let originalZone, originalZone.secondsFromGMT(for: instant) != offset { continue }
+                let parts = utc.dateComponents([.year, .month, .day, .hour, .minute], from: wall)
+                guard let local = calendar.date(from: parts), match == nil else { return nil }
+                match = local
+            }
+        }
+        return match
+    }
+
+
     static func deadline(after occurrence: Date, minutes: Int, calendar: Calendar, enabledAt: Date? = nil) -> Date? {
         let day = calendar.startOfDay(for: occurrence)
         func time(on date: Date) -> Date? {

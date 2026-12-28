@@ -44,6 +44,24 @@ struct TravelTests {
             let next = at(orlando, day, 23, month: month)
             precondition(ScheduleClock.deadline(after: late, minutes: 1380, calendar: orlando) == next)
         }
-        print("Travel, identity, re-enable and DST checks passed")
+        // Older records have no source zone. A late Pacific dose can fall on the next
+        // calendar day in Orlando. Multiple plausible times require explicit selection.
+        let evening = 18 * 60 + 30
+        for day in 1...6 {
+            let instant = at(pacific, day, 18, 30)
+            let recovered = ScheduleClock.historicalSlot(at: instant, times: [evening], weekdays: nil, calendar: orlando)
+            precondition(recovered == at(orlando, day, 18, 30))
+        }
+        let late = at(pacific, 5, 22, 30)
+        let lateSlot = 22 * 60 + 30
+        precondition(ScheduleClock.historicalSlot(at: late, times: [lateSlot], weekdays: [1],
+                                                 calendar: orlando) == at(orlando, 5, 22, 30))
+        precondition(ScheduleClock.historicalSlot(at: late, times: [lateSlot], weekdays: [2],
+                                                 calendar: orlando) == nil)
+        precondition(ScheduleClock.historicalSlot(at: late, times: [evening, lateSlot], weekdays: nil,
+                                                 calendar: orlando) == nil)
+        precondition(ScheduleClock.historicalSlot(at: late, times: [evening, lateSlot], weekdays: nil,
+                                                 calendar: orlando, originalZone: pacific.timeZone) == at(orlando, 5, 22, 30))
+        print("Travel, legacy history, identity, re-enable and DST checks passed")
     }
 }

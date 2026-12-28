@@ -6,6 +6,7 @@ struct MedDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Bindable var med: Medication
+    @AppStorage(SettingsKey.historyZone) private var historyZone = ""
     @Query(sort: \DoseEvent.actionAt, order: .reverse) private var allEvents: [DoseEvent]
 
     @State private var showEdit = false
@@ -63,11 +64,14 @@ struct MedDetailView: View {
     }
 
     private var stats: some View {
-        let summaries = DoseBoard.summaries(days: 7, meds: [med], events: events)
+        let now = Date.now
+        let history = DoseBoard.historyIndex(meds: [med], events: events, now: now,
+                                             originalZone: TimeZone(identifier: historyZone))
+        let summaries = DoseBoard.summaries(days: 7, meds: [med], events: events, now: now, history: history)
         let scheduled = summaries.reduce(0) { $0 + $1.scheduled }
         let taken = summaries.reduce(0) { $0 + $1.taken }
         let adherence = scheduled == 0 ? "—" : "\(Int((Double(taken) / Double(scheduled) * 100).rounded()))%"
-        let streak = DoseBoard.streaks(meds: [med], events: events).current
+        let streak = DoseBoard.streaks(meds: [med], events: events, now: now, history: history).current
 
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 10)], spacing: 10) {
             if med.tracksSupply {

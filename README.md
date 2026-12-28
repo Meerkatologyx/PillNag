@@ -18,7 +18,7 @@ A native SwiftUI medication tracker for iOS 26+ that **keeps nagging until you t
 
 ## Travel and local time
 
-Daily and weekday reminders follow the local clock. Their dose keys include the medication, calendar date and wall time, so changing zones preserves taken, skipped and snoozed states. Interval schedules keep an absolute reference instant. On upgrade, old events that exactly match the current schedule are converted. Older builds did not record the original zone, so unmatched events stay in the log without guessing which dose they belong to.
+Daily and weekday reminders follow the local clock. Their dose keys include the medication, calendar date and wall time, so changing zones preserves taken, skipped and snoozed states. Interval schedules keep an absolute reference instant. On upgrade, old events that exactly match the current schedule are converted. Older builds did not record the original zone. History and streaks match an older taken or skipped record to a past calendar dose when only one scheduled slot fits. If several times are possible, use **History → Earlier time zone** to select the original zone. This changes the report without editing stored records or silencing alarms.
 
 Ultra uses the local deadline. Turning it back on starts at the next applicable deadline. PillNag refreshes when iOS reports a significant time or time zone change and whenever the app becomes active. AlarmKit can still hold fixed alarms while the app is suspended. After travel, open PillNag and check the next alert and time zone in Settings.
 

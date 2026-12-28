@@ -19,6 +19,7 @@ extension DoseState {
 struct TodayView: View {
     @Environment(\.theme) private var theme
     @Query(sort: \Medication.sortOrder) private var allMeds: [Medication]
+    @AppStorage(SettingsKey.historyZone) private var historyZone = ""
     @Query(sort: \DoseEvent.actionAt, order: .reverse) private var events: [DoseEvent]
 
     @State private var showAdd = false
@@ -36,13 +37,6 @@ struct TodayView: View {
             .navigationTitle("PillNag")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Label(TimeZone.current.abbreviation() ?? "Local", systemImage: "globe.americas.fill")
-                        .labelStyle(.titleAndIcon)
-                        .font(.caption.bold())
-                        .padding(.horizontal, 4)
-                        .accessibilityLabel(TimeZone.current.identifier)
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showAdd = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add medication")
@@ -56,9 +50,11 @@ struct TodayView: View {
 
     @ViewBuilder
     private func content(now: Date) -> some View {
-        let items = DoseBoard.items(on: now, meds: meds, events: events, now: now)
+        let history = DoseBoard.historyIndex(meds: meds, events: events, now: now,
+                                             originalZone: TimeZone(identifier: historyZone))
+        let items = DoseBoard.items(on: now, meds: meds, events: events, now: now, history: history)
         let scheduled = DoseBoard.carryOver(meds: meds, events: events, now: now) + items.filter { $0.scheduledAt != nil }
-        let streak = DoseBoard.streaks(meds: meds, events: events, now: now).current
+        let streak = DoseBoard.streaks(meds: meds, events: events, now: now, history: history).current
         let lowSupply = meds.filter(\.isLowSupply)
         let asNeeded = meds.filter { $0.scheduleKind == .asNeeded }
 
@@ -136,6 +132,7 @@ struct TodayView: View {
 
 private struct TodayHeader: View {
     @Environment(\.theme) private var theme
+    @Environment(\.timeZone) private var timeZone
     let now: Date
     let scheduled: [DoseItem]
     let streak: Int
@@ -143,13 +140,21 @@ private struct TodayHeader: View {
     var body: some View {
         let taken = scheduled.filter { $0.state.isTaken }.count
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Eyebrow(now.formatted(.dateTime.weekday(.wide).month().day()))
-                    Text("Today").font(.system(.largeTitle, design: .rounded, weight: .bold))
+            let date = now.formatted(.dateTime.weekday(.wide).month().day())
+            let zone = timeZone.abbreviation(for: now) ?? timeZone.identifier
+            Eyebrow("\(date) · \(zone)")
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel("\(date), \(timeZone.identifier)")
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text("Today").font(.system(.largeTitle, design: .rounded, weight: .bold)).fixedSize()
+                    Spacer()
+                    StreakChip(days: streak).fixedSize()
                 }
-                Spacer()
-                StreakChip(days: streak)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Today").font(.system(.largeTitle, design: .rounded, weight: .bold))
+                    StreakChip(days: streak)
+                }
             }
             if !scheduled.isEmpty {
                 HStack(spacing: 10) {

@@ -5,8 +5,10 @@ import Charts
 struct HistoryView: View {
     @Environment(\.theme) private var theme
     @Query(sort: \Medication.sortOrder) private var allMeds: [Medication]
+    @AppStorage(SettingsKey.historyZone) private var historyZone = ""
     @Query(sort: \DoseEvent.actionAt, order: .reverse) private var events: [DoseEvent]
     @State private var range = 14
+    @State private var showHistoryZone = false
     @State private var selectedDay: Date?
 
     private var meds: [Medication] { allMeds.filter { !$0.isArchived } }
@@ -15,8 +17,10 @@ struct HistoryView: View {
         NavigationStack {
             ScrollView {
                 let now = Date.now
-                let summaries = DoseBoard.summaries(days: range, meds: meds, events: events, now: now)
-                let streaks = DoseBoard.streaks(meds: meds, events: events, now: now)
+                let index = DoseBoard.historyIndex(meds: meds, events: events, now: now,
+                                                   originalZone: TimeZone(identifier: historyZone))
+                let summaries = DoseBoard.summaries(days: range, meds: meds, events: events, now: now, history: index)
+                let streaks = DoseBoard.streaks(meds: meds, events: events, now: now, history: index)
                 let scheduled = summaries.reduce(0) { $0 + $1.scheduled }
                 let taken = summaries.reduce(0) { $0 + $1.taken }
 
@@ -29,14 +33,33 @@ struct HistoryView: View {
                     .pickerStyle(.segmented)
 
                     report(summaries, scheduled: scheduled, taken: taken, streaks: streaks)
-                    journal(summaries, now: now)
+                    if hasOlderRecords {
+                        Button {
+                            showHistoryZone = true
+                        } label: {
+                            Label("Earlier time zone", systemImage: "clock.arrow.circlepath")
+                        }
+                        .buttonStyle(.glass)
+                    }
+                    journal(summaries, now: now, index: index)
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 32)
             }
             .background { AppBackground() }
             .navigationTitle("History")
+            .sheet(isPresented: $showHistoryZone) {
+                HistoryZonePicker(selection: $historyZone)
+            }
             .onChange(of: range) { selectedDay = nil }
+        }
+    }
+
+    private var hasOlderRecords: Bool {
+        events.contains { event in
+            guard let date = event.scheduledAt, let med = event.medication,
+                  med.scheduleKind == .daily || med.scheduleKind == .weekdays else { return false }
+            return event.doseKey == DoseKey.make(med.id, date, local: false)
         }
     }
 
@@ -106,7 +129,7 @@ struct HistoryView: View {
     }
 
     @ViewBuilder
-    private func journal(_ summaries: [DoseBoard.DaySummary], now: Date) -> some View {
+    private func journal(_ summaries: [DoseBoard.DaySummary], now: Date, index: [String: DoseEvent]) -> some View {
         HStack {
             Text("Dose log").font(.title2.bold())
             Spacer()
@@ -118,7 +141,7 @@ struct HistoryView: View {
         }
         let days = summaries.reversed().filter { isSelected($0.day) }
         ForEach(days) { summary in
-            let items = DoseBoard.items(on: summary.day, meds: meds, events: events, now: now)
+            let items = DoseBoard.items(on: summary.day, meds: meds, events: events, now: now, history: index)
                 .filter { $0.state != .upcoming }
             if !items.isEmpty || selectedDay != nil {
                 DayCard(day: summary.day, items: items, summary: summary)
@@ -178,5 +201,56 @@ private struct DayCard: View {
         if cal.isDateInToday(day) { return "Today" }
         if cal.isDateInYesterday(day) { return "Yesterday" }
         return day.formatted(.dateTime.weekday(.wide).month().day())
+    }
+}
+
+/// Only resolves records created before calendar dose keys were available.
+private struct HistoryZonePicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selection: String
+    @State private var search = ""
+
+    private var zones: [String] {
+        TimeZone.knownTimeZoneIdentifiers.filter {
+            search.isEmpty || $0.replacingOccurrences(of: "_", with: " ").localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("Automatic", id: "")
+                } footer: {
+                    Text("Automatic matches older logs when only one scheduled time fits. If a logged dose still appears missed, select the time zone you used when logging it. This affects history and streaks only. Your reminders and original records stay unchanged.")
+                }
+                Section("Original time zone") {
+                    ForEach(zones, id: \.self) { id in
+                        row(id.replacingOccurrences(of: "_", with: " "), id: id)
+                    }
+                }
+            }
+            .searchable(text: $search, prompt: "Search by city or region")
+            .navigationTitle("Earlier time zone")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func row(_ name: String, id: String) -> some View {
+        Button {
+            selection = id
+            dismiss()
+        } label: {
+            HStack {
+                Text(name).foregroundStyle(.primary)
+                Spacer()
+                if selection == id { Image(systemName: "checkmark") }
+            }
+        }
     }
 }
