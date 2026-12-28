@@ -22,18 +22,24 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $tab) {
-            Tab("Today", systemImage: "sun.max.fill", value: AppTab.today) {
+            Tab("Today", systemImage: "clock.fill", value: AppTab.today) {
                 TodayView()
             }
-            Tab("Meds", systemImage: "pills.fill", value: AppTab.meds) {
+            Tab("Library", systemImage: "square.grid.2x2.fill", value: AppTab.meds) {
                 MedsView()
             }
-            Tab("History", systemImage: "chart.bar.xaxis", value: AppTab.history) {
+            Tab("History", systemImage: "calendar", value: AppTab.history) {
                 HistoryView()
             }
             Tab("Settings", systemImage: "slider.horizontal.3", value: AppTab.settings) {
                 SettingsView()
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in
+            NagScheduler.shared.requestReschedule()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
+            NagScheduler.shared.requestReschedule()
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(theme.accent)

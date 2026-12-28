@@ -96,7 +96,7 @@ enum DoseBoard {
 
         for med in meds where !med.isArchived {
             for date in med.occurrences(from: start, to: end, calendar: calendar) {
-                let key = DoseKey.make(med.id, date)
+                let key = med.doseKey(for: date, calendar: calendar)
                 let event = byKey[key]
                 seen.insert(key)
                 items.append(DoseItem(id: key, medication: med, medID: med.id, medName: med.name, medDose: med.dose,
@@ -107,7 +107,8 @@ enum DoseBoard {
 
         // Events that don't match the current schedule: as-needed doses, or doses from an older schedule.
         for event in events where !seen.contains(event.doseKey) {
-            let anchor = event.scheduledAt ?? event.actionAt
+            let scheduled = DoseKey.parse(event.doseKey, calendar: calendar)?.scheduledAt ?? event.scheduledAt
+            let anchor = scheduled ?? event.actionAt
             guard anchor >= start, anchor < end, event.status != .snoozed else { continue }
             seen.insert(event.doseKey)
             let state: DoseState = event.status == .taken ? .taken(at: event.actionAt) : .skipped
@@ -115,7 +116,7 @@ enum DoseBoard {
                                   medName: event.medication?.name ?? event.medName,
                                   medDose: event.medication?.dose ?? event.medDose,
                                   colorHex: event.medication?.colorHex ?? event.medColorHex,
-                                  scheduledAt: event.scheduledAt, event: event, state: state))
+                                  scheduledAt: scheduled, event: event, state: state))
         }
 
         return items.sorted { $0.displayTime < $1.displayTime }
@@ -210,7 +211,7 @@ enum DoseBoard {
         var scheduled = 0, taken = 0, skipped = 0
         for med in meds where !med.isArchived {
             for date in med.occurrences(from: start, to: end, calendar: calendar) {
-                let event = byKey[DoseKey.make(med.id, date)]
+                let event = byKey[med.doseKey(for: date, calendar: calendar)]
                 let handled = event.map { $0.status != .snoozed } ?? false
                 guard date <= now || handled else { continue }
                 scheduled += 1

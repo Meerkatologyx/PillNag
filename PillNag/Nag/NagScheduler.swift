@@ -107,7 +107,7 @@ final class NagScheduler {
             guard let config = configs[med.id] else { continue }
             let ultra = ultras[med.id]
             for occurrence in med.occurrences(from: windowStart, to: windowEnd) {
-                let key = DoseKey.make(med.id, occurrence)
+                let key = med.doseKey(for: occurrence)
                 var base = occurrence
                 if let event = byKey[key] {
                     switch event.status {
@@ -219,7 +219,8 @@ final class NagScheduler {
         if AlarmBackend.isAuthorized {
             await NotificationBackend.removeAllPendingNags()
             let batch = Self.select(planned, limit: AlarmBackend.maxScheduled)
-            await AlarmBackend.replaceAll(with: batch)
+            let activeUltraKeys = Set(planned.filter { $0.isUltra && $0.scheduledAt <= .now }.map(\.doseKey))
+            await AlarmBackend.replaceAll(with: batch, activeUltraKeys: activeUltraKeys)
             lastBackend = .alarmKit
             lastScheduledCount = batch.count
         } else {

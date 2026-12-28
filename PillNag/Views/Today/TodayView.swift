@@ -33,8 +33,16 @@ struct TodayView: View {
                 content(now: context.date)
             }
             .background { AppBackground() }
-            .navigationTitle("Today")
+            .navigationTitle("PillNag")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Label(TimeZone.current.abbreviation() ?? "Local", systemImage: "globe.americas.fill")
+                        .labelStyle(.titleAndIcon)
+                        .font(.caption.bold())
+                        .padding(.horizontal, 4)
+                        .accessibilityLabel(TimeZone.current.identifier)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showAdd = true } label: { Image(systemName: "plus") }
                         .accessibilityLabel("Add medication")
@@ -54,41 +62,41 @@ struct TodayView: View {
         let lowSupply = meds.filter(\.isLowSupply)
         let asNeeded = meds.filter { $0.scheduleKind == .asNeeded }
 
+        let pending = scheduled.filter { $0.state.isActionable }
+        let logged = scheduled.filter { $0.state.isResolved }
+        let focus = nextUp(pending)
+        let remaining = pending.filter { $0.id != focus?.id }
+
         ScrollView {
             LazyVStack(spacing: 16) {
                 if meds.isEmpty {
                     EmptyMedsCard { showAdd = true }
                 } else {
-                    TodayHeader(now: now, done: scheduled.filter { $0.state.isTaken }.count,
-                                total: scheduled.count, streak: streak)
+                    TodayHeader(now: now, scheduled: scheduled, streak: streak)
 
                     if let ultra = DoseBoard.ultraStatus(for: scheduled, now: now) {
                         UltraBanner(status: ultra)
                             .transition(.blurReplace)
                     }
 
-                    if let next = nextUp(scheduled) {
-                        DoseCard(item: next, onAction: { feedbackTick += 1 })
+                    if let focus {
+                        DoseCard(item: focus, onAction: { feedbackTick += 1 })
                             .transition(.blurReplace)
+                    } else {
+                        Label(scheduled.isEmpty ? "No doses scheduled today" : "All scheduled doses logged",
+                              systemImage: scheduled.isEmpty ? "calendar" : "checkmark.seal.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 32)
+                            .cardGlass()
                     }
 
                     ForEach(lowSupply) { med in
                         LowSupplyBanner(med: med) { refillMed = med }
                     }
 
-                    if !scheduled.isEmpty {
-                        SectionTitle("Schedule", trailing: "\(scheduled.count) dose\(scheduled.count == 1 ? "" : "s")")
-                        VStack(spacing: 0) {
-                            ForEach(scheduled) { item in
-                                DoseRow(item: item, onAction: { feedbackTick += 1 })
-                                if item.id != scheduled.last?.id {
-                                    Divider().padding(.leading, 70)
-                                }
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .cardGlass(cornerRadius: 26)
-                    }
+                    doseGroup("Still to log", items: remaining)
+                    doseGroup("Logged", items: logged)
 
                     if !asNeeded.isEmpty {
                         SectionTitle("As needed")
@@ -104,6 +112,21 @@ struct TodayView: View {
         }
     }
 
+    @ViewBuilder
+    private func doseGroup(_ title: String, items: [DoseItem]) -> some View {
+        if !items.isEmpty {
+            SectionTitle(title, trailing: String(items.count))
+            VStack(spacing: 0) {
+                ForEach(items) { item in
+                    DoseRow(item: item, onAction: { feedbackTick += 1 })
+                    if item.id != items.last?.id { Divider().padding(.leading, 70) }
+                }
+            }
+            .padding(.vertical, 6)
+            .cardGlass()
+        }
+    }
+
     private func nextUp(_ items: [DoseItem]) -> DoseItem? {
         items.first { $0.state.needsAttention } ?? items.first { $0.state.isActionable }
     }
@@ -114,111 +137,114 @@ struct TodayView: View {
 private struct TodayHeader: View {
     @Environment(\.theme) private var theme
     let now: Date
-    let done: Int
-    let total: Int
+    let scheduled: [DoseItem]
     let streak: Int
 
     var body: some View {
-        HStack(spacing: 18) {
-            ZStack {
-                ProgressRing(progress: total == 0 ? 1 : Double(done) / Double(total), lineWidth: 11, tint: theme.accent)
-                VStack(spacing: 0) {
-                    Text("\(done)/\(total)")
-                        .font(.title3.bold())
-                        .contentTransition(.numericText(value: Double(done)))
-                    Text("taken").font(.caption2).foregroundStyle(.secondary)
+        let taken = scheduled.filter { $0.state.isTaken }.count
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Eyebrow(now.formatted(.dateTime.weekday(.wide).month().day()))
+                    Text("Today").font(.system(.largeTitle, design: .rounded, weight: .bold))
                 }
-            }
-            .frame(width: 88, height: 88)
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(greeting).font(.title2.bold())
-                Text(now.formatted(.dateTime.weekday(.wide).month().day()))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                Spacer()
                 StreakChip(days: streak)
             }
-            Spacer(minLength: 0)
+            if !scheduled.isEmpty {
+                HStack(spacing: 10) {
+                    HStack(spacing: 3) {
+                        ForEach(scheduled) { item in
+                            Capsule().fill(segment(item.state)).frame(height: 8)
+                        }
+                    }
+                    .accessibilityHidden(true)
+                    Text("\(taken) of \(scheduled.count) taken")
+                        .font(.subheadline.weight(.medium)).monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+            }
         }
-        .padding(18)
-        .cardGlass(cornerRadius: 30)
-        .animation(.snappy, value: done)
+        .padding(.horizontal, 4)
+        .animation(.snappy, value: taken)
     }
 
-    private var greeting: String {
-        switch Calendar.current.component(.hour, from: now) {
-        case 5..<12: "Good morning"
-        case 12..<17: "Good afternoon"
-        case 17..<22: "Good evening"
-        default: "Hello, night owl"
+    private func segment(_ state: DoseState) -> Color {
+        switch state {
+        case .taken: theme.accent
+        case .skipped: .secondary
+        case .overdue: .orange
+        default: .primary.opacity(0.12)
         }
     }
 }
 
-// MARK: - Dose card (hero)
-
-/// The big "up next" card with full-width actions.
 struct DoseCard: View {
     @Environment(\.theme) private var theme
+    @Environment(\.dynamicTypeSize) private var typeSize
     let item: DoseItem
     var onAction: () -> Void = {}
 
-    @Namespace private var glassNS
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .top, spacing: 14) {
-                DoseBadge(item: item, size: 64)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.state.needsAttention ? "Take now" : "Up next")
-                        .font(.caption.weight(.semibold))
-                        .textCase(.uppercase)
-                        .foregroundStyle(theme.accent)
-                    Text(item.medName)
-                        .font(.title3.bold())
-                        .lineLimit(1)
-                    DoseSubtitle(item: item)
-                }
-                Spacer(minLength: 8)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Eyebrow(item.state.needsAttention ? "Due dose" : "Up next")
+                Spacer()
                 StateBadge(state: item.state)
-                    .fixedSize()
             }
-
-            actions
-        }
-        .padding(18)
-        .cardGlass(cornerRadius: 30, tint: item.state.needsAttention ? theme.accent.opacity(0.5) : nil)
-    }
-
-    private var actions: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                if item.state.isActionable, let med = item.medication {
-                    GlassActionButton(title: "Taken", symbol: "checkmark", tint: theme.accent, prominent: true, fill: true) {
-                        perform { DoseActions.markTaken(med, scheduledAt: item.scheduledAt) }
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !Calendar.current.isDateInToday(item.displayTime) {
+                        Text(item.displayTime.formatted(.dateTime.weekday().month().day()))
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
                     }
-                    .glassEffectID("primary", in: glassNS)
-
-                    if let at = item.scheduledAt {
+                    Text(item.displayTime.shortTime)
+                        .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                        .monospacedDigit().minimumScaleFactor(0.72)
+                    Text(item.medName).font(.title2.weight(.semibold))
+                    if !item.medDose.isEmpty {
+                        Text(item.medDose).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let med = item.medication {
+                    DoseDial(tint: med.color, size: 104, minute: Calendar.current.component(.minute, from: item.displayTime)) {
+                        PillView(med: med, size: 68)
+                    }
+                }
+            }
+            if let med = item.medication, let at = item.scheduledAt {
+                VStack(spacing: 12) {
+                    Button {
+                        perform { DoseActions.markTaken(med, scheduledAt: at) }
+                    } label: {
+                        Label("Mark taken", systemImage: "checkmark")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 5)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    HStack(spacing: 12) {
                         if item.state != .upcoming {
-                            GlassActionButton(title: "Snooze", symbol: "zzz", fill: true) {
+                            Button {
                                 perform { DoseActions.snooze(med, scheduledAt: at) }
+                            } label: {
+                                Label("Snooze", systemImage: "zzz").frame(maxWidth: .infinity)
                             }
-                            .glassEffectID("snooze", in: glassNS)
                         }
-                        GlassActionButton(title: "Skip", symbol: "forward.end", fill: true) {
+                        Button {
                             perform { DoseActions.skip(med, scheduledAt: at) }
+                        } label: {
+                            Label("Skip", systemImage: "forward.end").frame(maxWidth: .infinity)
                         }
-                        .glassEffectID("skip", in: glassNS)
                     }
-                } else if let event = item.event {
-                    GlassActionButton(title: "Undo", symbol: "arrow.uturn.backward", fill: true) {
-                        perform { DoseActions.undo(event) }
-                    }
-                    .glassEffectID("primary", in: glassNS)
+                    .controlSize(.large)
+                    .buttonStyle(.glass)
                 }
             }
         }
+        .padding(20)
+        .cardGlass(cornerRadius: 34)
     }
 
     private func perform(_ action: () -> Void) {
@@ -239,14 +265,11 @@ struct DoseRow: View {
         HStack(spacing: 12) {
             DoseBadge(item: item, size: 44)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.medName)
-                    .font(.headline)
-                    .lineLimit(1)
+                Text(item.medName).font(.headline)
                 DoseSubtitle(item: item)
+                StateBadge(state: item.state).padding(.top, 3)
             }
-            Spacer(minLength: 8)
-            StateBadge(state: item.state)
-                .fixedSize()
+            Spacer(minLength: 0)
             trailingButton
         }
         .padding(.horizontal, 14)
@@ -264,7 +287,7 @@ struct DoseRow: View {
                 Image(systemName: "checkmark")
                     .font(.subheadline.bold())
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .glassEffect(.regular.tint(theme.accent).interactive(), in: .circle)
             }
             .buttonStyle(.plain)
@@ -275,7 +298,7 @@ struct DoseRow: View {
             } label: {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.subheadline.bold())
-                    .frame(width: 38, height: 38)
+                    .frame(width: 44, height: 44)
                     .glassEffect(.regular.interactive(), in: .circle)
             }
             .buttonStyle(.plain)
@@ -334,40 +357,14 @@ private struct DoseSubtitle: View {
         Text(parts.joined(separator: " · "))
             .font(.subheadline)
             .foregroundStyle(.secondary)
-            .lineLimit(1)
+
     }
 
     private var parts: [String] {
         var parts: [String] = []
-        if let at = item.scheduledAt { parts.append(at.shortTime) }
+        if let at = item.scheduledAt { parts.append(Calendar.current.isDateInToday(at) ? at.shortTime : at.formatted(.dateTime.weekday().hour().minute())) }
         if !item.medDose.isEmpty { parts.append(item.medDose) }
         return parts
-    }
-}
-
-/// Capsule glass button that participates in glass morphing.
-struct GlassActionButton: View {
-    let title: String
-    let symbol: String
-    var tint: Color?
-    var prominent = false
-    /// Stretch to share the row equally with sibling buttons.
-    var fill = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .foregroundStyle(prominent ? Color.white : Color.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .frame(maxWidth: fill ? .infinity : nil)
-                .glassEffect(prominent ? .regular.tint(tint).interactive() : .regular.interactive(), in: .capsule)
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -424,7 +421,7 @@ struct EmptyMedsCard: View {
                 .foregroundStyle(theme.accent.gradient)
                 .symbolEffect(.bounce, value: bounce)
             Text("No medications yet").font(.title3.bold())
-            Text("Add your first medication and PillNag will make sure you never forget it.")
+            Text("Add a medication to set up reminders and keep a daily log.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

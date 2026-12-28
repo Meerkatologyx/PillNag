@@ -9,12 +9,25 @@ A native SwiftUI medication tracker for iOS 26+ that **keeps nagging until you t
 - **Nagging**: an AlarmKit alarm at dose time with **Stop** and **Snooze** buttons. Escalating follow-ups ring every N minutes up to a maximum count, or endlessly with **Nag until taken** (globally or per med) until the dose is handled or that med's next dose takes over. Stop only silences the current alarm; the chain ends only when you mark the dose taken (or skip it) **inside the app**. Snooze restarts the chain later. If alarms aren't allowed, local notifications with a Snooze action are used instead.
 - **Ultra alarm**: if a dose still isn't taken or skipped by a set time (default 11:00 PM, global with per-med on/off/time), a siren with **no Snooze** rings every minute until it is. One ultra alarm covers every untaken med. About an hour is booked ahead and every Stop books more.
 - **Shortcuts**: the **Has Untaken Doses** action returns true if any dose already due is still untaken, e.g. for a Time of Day automation that flashes the flashlight.
-- **Today** view with a progress ring and streak, **History** with an adherence chart, and day-by-day logs.
+- **Today** with a focused dose, progress segments, streak and log. **Library** has search and low-supply filters. Select a bar in **History** to filter the daily log.
 - **Customization**: accent color, glass tint and strength, light/dark/system, nag interval, max nags, snooze length and alarm sound. Each med can override the nag settings.
 
 ## How nagging works
 
 `NagScheduler.rescheduleAll()` books every alert for the next 36 hours up front, so nags still fire if the app is never opened. It runs on launch, on foreground, after any change, from the alarm and notification Snooze buttons (via an App Intent running in the app's own process), and from background refresh.
+
+## Travel and local time
+
+Daily and weekday reminders follow the local clock. Their dose keys include the medication, calendar date and wall time, so changing zones preserves taken, skipped and snoozed states. Interval schedules keep an absolute reference instant. On upgrade, old events that exactly match the current schedule are converted. Older builds did not record the original zone, so unmatched events stay in the log without guessing which dose they belong to.
+
+Ultra uses the local deadline. Turning it back on starts at the next applicable deadline. PillNag refreshes when iOS reports a significant time or time zone change and whenever the app becomes active. AlarmKit can still hold fixed alarms while the app is suspended. After travel, open PillNag and check the next alert and time zone in Settings.
+
+Run the portable travel checks with Swift 6.
+
+```bash
+swiftc PillNag/Logic/ScheduleClock.swift Tests/TravelTests.swift -o /tmp/pillnag-travel-tests
+/tmp/pillnag-travel-tests
+```
 
 ## Building (no Mac needed)
 

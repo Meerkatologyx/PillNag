@@ -32,6 +32,9 @@ final class Medication {
     var intervalHours: Int = 8
     /// First dose of the day for `.interval`, minutes after midnight.
     var intervalAnchorMinutes: Int = 480
+    /// The reference instant must not move when the device changes time zones.
+    var intervalOrigin: Date?
+    var ultraEnabledAt: Date?
     /// Doses before this moment are never considered due or missed.
     var scheduleStart: Date = Date()
 
@@ -102,6 +105,15 @@ final class Medication {
         }
     }
 
+    func doseKey(for date: Date, calendar: Calendar = .current) -> String {
+        DoseKey.make(id, date, local: scheduleKind == .daily || scheduleKind == .weekdays, calendar: calendar)
+    }
+
+    func intervalStart(calendar: Calendar = .current) -> Date? {
+        calendar.date(bySettingHour: intervalAnchorMinutes / 60, minute: intervalAnchorMinutes % 60,
+                      second: 0, of: calendar.startOfDay(for: scheduleStart))
+    }
+
     /// All scheduled dose times in `[start, end)`.
     func occurrences(from start: Date, to end: Date, calendar: Calendar = .current) -> [Date] {
         let effectiveStart = max(start, scheduleStart)
@@ -133,10 +145,7 @@ final class Medication {
 
         case .interval:
             let step = TimeInterval(max(1, intervalHours) * 3600)
-            let anchorDay = calendar.startOfDay(for: scheduleStart)
-            guard let anchor = calendar.date(bySettingHour: intervalAnchorMinutes / 60,
-                                             minute: intervalAnchorMinutes % 60, second: 0, of: anchorDay)
-            else { return [] }
+            guard let anchor = intervalOrigin ?? intervalStart(calendar: calendar) else { return [] }
             var k = Int(floor(effectiveStart.timeIntervalSince(anchor) / step))
             var result: [Date] = []
             while true {

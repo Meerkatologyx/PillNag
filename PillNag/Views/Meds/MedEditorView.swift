@@ -78,6 +78,7 @@ struct MedDraft {
     }
 
     func apply(to med: Medication) {
+        let previousUltra = UltraConfig.resolved(for: med)
         let scheduleChanged = med.scheduleKind != scheduleKind || med.timesOfDay.sorted() != times.sorted()
             || Set(med.weekdays) != weekdays || med.intervalHours != intervalHours || med.intervalAnchorMinutes != intervalAnchor
         med.name = name.trimmingCharacters(in: .whitespaces)
@@ -100,6 +101,9 @@ struct MedDraft {
         if scheduleChanged && med.scheduleKind == .interval {
             // Re-anchor interval schedules so the new cadence starts today.
             med.scheduleStart = max(med.scheduleStart, Calendar.current.startOfDay(for: .now))
+        }
+        if scheduleChanged {
+            med.intervalOrigin = scheduleKind == .interval ? med.intervalStart() : nil
         }
         med.nagEnabled = nagEnabled
         if customNag {
@@ -126,6 +130,10 @@ struct MedDraft {
             med.ultraEnabledOverride = false
             med.ultraDeadlineOverride = nil
         }
+        let updatedUltra = UltraConfig.resolved(for: med)
+        if updatedUltra.enabled && (!previousUltra.enabled || previousUltra.deadlineMinutes != updatedUltra.deadlineMinutes) {
+            med.ultraEnabledAt = .now
+        }
     }
 }
 
@@ -138,6 +146,7 @@ struct MedEditorView: View {
     var onDelete: (() -> Void)?
 
     @State private var draft: MedDraft
+    @State private var panel = 0
     @State private var confirmDelete = false
     @FocusState private var nameFocused: Bool
 
@@ -155,50 +164,67 @@ struct MedEditorView: View {
                 }
                 .listRowBackground(Color.clear)
 
-                Section("Medication") {
-                    TextField("Name", text: $draft.name)
-                        .font(.headline)
-                        .focused($nameFocused)
-                        .submitLabel(.next)
-                    TextField("Dose (e.g. 10 mg, 2 puffs)", text: $draft.dose)
+                Section {
+                    Picker("Edit section", selection: $panel) {
+                        Text("Details").tag(0)
+                        Text("Schedule").tag(1)
+                        Text("Supply").tag(2)
+                    }
+                    .pickerStyle(.segmented)
                 }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
 
-                Section("Look") { lookEditor }
-                Section {
-                    ScheduleEditor(draft: $draft)
-                } header: {
-                    Text("Schedule")
-                }
-                Section {
-                    supplyEditor
-                } header: {
-                    Text("Supply")
-                } footer: {
-                    if draft.tracksSupply {
-                        Text("You'll get a warning when \(draft.lowSupplyThreshold) or fewer are left.")
+                if panel == 0 {
+                    Section("Medication") {
+                        TextField("Name", text: $draft.name)
+                            .font(.headline)
+                            .focused($nameFocused)
+                            .submitLabel(.next)
+                        TextField("Dose (e.g. 10 mg, 2 puffs)", text: $draft.dose)
                     }
-                }
-                Section {
-                    nagEditor
-                } header: {
-                    Text("Nagging")
-                } footer: {
-                    if draft.nagEnabled && draft.scheduleKind != .asNeeded {
-                        Text(nagFooter + ultraFooter)
+
+                    Section("Look") { lookEditor }
+                    Section("Notes") {
+                        TextField("Take with food, etc.", text: $draft.notes, axis: .vertical)
+                            .lineLimit(2...6)
                     }
-                }
-                Section("Notes") {
-                    TextField("Take with food, etc.", text: $draft.notes, axis: .vertical)
-                        .lineLimit(2...6)
-                }
-                if let med {
-                    Section {
-                        Button(med.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox") {
-                            med.isArchived.toggle()
-                            saveAndClose()
+                    if let med {
+                        Section {
+                            Button(med.isArchived ? "Unarchive" : "Archive", systemImage: "archivebox") {
+                                med.isArchived.toggle()
+                                saveAndClose()
+                            }
+                            Button("Delete Medication", systemImage: "trash", role: .destructive) {
+                                confirmDelete = true
+                            }
                         }
-                        Button("Delete Medication", systemImage: "trash", role: .destructive) {
-                            confirmDelete = true
+                    }
+                } else if panel == 1 {
+                    Section {
+                        ScheduleEditor(draft: $draft)
+                    } header: {
+                        Text("Schedule")
+                    }
+                    if draft.scheduleKind != .asNeeded {
+                        Section {
+                            nagEditor
+                        } header: {
+                            Text("Nagging")
+                        } footer: {
+                            if draft.nagEnabled && draft.scheduleKind != .asNeeded {
+                                Text(nagFooter + ultraFooter)
+                            }
+                        }
+                    }
+                } else {
+                    Section {
+                        supplyEditor
+                    } header: {
+                        Text("Supply")
+                    } footer: {
+                        if draft.tracksSupply {
+                            Text("You'll get a warning when \(draft.lowSupplyThreshold) or fewer are left.")
                         }
                     }
                 }
@@ -223,6 +249,7 @@ struct MedEditorView: View {
             } message: {
                 Text("History for this medication is kept, but its schedule and alarms are removed.")
             }
+            .onChange(of: panel) { nameFocused = false }
             .onAppear { if med == nil { nameFocused = true } }
         }
     }
@@ -230,16 +257,18 @@ struct MedEditorView: View {
     // MARK: Sections
 
     private var preview: some View {
-        HStack {
-            Spacer()
+        HStack(spacing: 16) {
             PillView(shape: draft.shape, color: Color(hex: draft.colorHex), secondary: Color(hex: draft.secondaryColorHex),
-                     symbol: draft.useSymbol ? draft.symbol : nil, size: 96)
-                .frame(width: 128, height: 128)
+                     symbol: draft.useSymbol ? draft.symbol : nil, size: 64)
+                .frame(width: 80, height: 80)
                 .glassEffect(.regular.tint(Color(hex: draft.colorHex).opacity(0.2)), in: .circle)
-                .animation(.spring(response: 0.4, dampingFraction: 0.6), value: draft.shape)
-                .animation(.spring(response: 0.4, dampingFraction: 0.6), value: draft.useSymbol)
-                .animation(.easeInOut, value: draft.colorHex)
-            Spacer()
+                .animation(.snappy, value: draft.shape)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(draft.name.isEmpty ? "New medication" : draft.name).font(.title2.bold())
+                if !draft.dose.isEmpty { Text(draft.dose).foregroundStyle(.secondary) }
+                Label(draft.scheduleKind.title, systemImage: draft.scheduleKind.symbol).font(.caption.bold())
+            }
+            Spacer(minLength: 0)
         }
     }
 

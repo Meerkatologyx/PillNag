@@ -29,27 +29,20 @@ final class DoseEvent {
         self.medDose = medication.dose
         self.medColorHex = medication.colorHex
         self.scheduledAt = scheduledAt
-        self.doseKey = scheduledAt.map { DoseKey.make(medication.id, $0) } ?? "\(medication.id.uuidString)|prn|\(UUID().uuidString)"
+        self.doseKey = scheduledAt.map { medication.doseKey(for: $0) } ?? "\(medication.id.uuidString)|prn|\(UUID().uuidString)"
         self.actionAt = date
         self.statusRaw = status.rawValue
         self.medication = medication
     }
 
+    /// Present a calendar dose on its original local day, even across midnight in transit.
+    var localScheduledAt: Date? {
+        guard let scheduledAt else { return nil }
+        return DoseKey.parse(doseKey)?.scheduledAt ?? scheduledAt
+    }
+
     var status: DoseStatus {
         get { DoseStatus(rawValue: statusRaw) ?? .taken }
         set { statusRaw = newValue.rawValue }
-    }
-}
-
-/// Stable identifier for one scheduled dose of one medication.
-enum DoseKey {
-    static func make(_ medID: UUID, _ date: Date) -> String {
-        "\(medID.uuidString)|\(Int(date.timeIntervalSince1970.rounded()))"
-    }
-
-    static func parse(_ key: String) -> (medID: UUID, scheduledAt: Date)? {
-        let parts = key.split(separator: "|")
-        guard parts.count == 2, let id = UUID(uuidString: String(parts[0])), let secs = Double(parts[1]) else { return nil }
-        return (id, Date(timeIntervalSince1970: secs))
     }
 }

@@ -65,7 +65,7 @@ enum AlarmBackend {
     /// the background), so it never cancels first: the soonest missing alarms are booked before any
     /// stale one is removed, and the registry is saved after every change. An interrupted pass can
     /// leave a duplicate or a stale alarm, never a gap; the next pass tidies up.
-    static func replaceAll(with nags: [PlannedNag]) async {
+    static func replaceAll(with nags: [PlannedNag], activeUltraKeys: Set<String>) async {
         let manager = AlarmManager.shared
         let tint = Theme.storedAccentColor
         let tintHex = tint.hexString
@@ -75,6 +75,16 @@ enum AlarmBackend {
         let liveIDs = Set(existing.map(\.id.uuidString))
         var reg = registry.filter { liveIDs.contains($0.key) }
         registry = reg
+
+        // A fixed alarm from the previous zone may already be ringing. Keep genuine
+        // active chains and ordinary alarms, but silence superseded ultra deadlines.
+        for alarm in existing where alarm.state == .alerting {
+            guard let sig = reg[alarm.id.uuidString] else { continue }
+            let key = doseKey(fromSignature: sig)
+            if key.hasPrefix("ultra|") && !activeUltraKeys.contains(key) {
+                try? manager.stop(id: alarm.id)
+            }
+        }
 
         // Booked, not-ringing alarms by signature. A duplicate signature is left out, so it gets cancelled.
         var booked: [String: String] = [:]
