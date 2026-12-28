@@ -26,8 +26,19 @@ jobs:
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
 
+      - name: Test travel and deadline behavior
+        run: |
+          xcrun swiftc PillNag/Logic/ScheduleClock.swift Tests/TravelTests.swift -o "$RUNNER_TEMP/travel-tests"
+          "$RUNNER_TEMP/travel-tests"
+
       - name: Install XcodeGen
-        run: brew install xcodegen
+        working-directory: ${{ runner.temp }}
+        run: |
+          # The official universal binary avoids compiling Homebrew's formula on Intel.
+          curl -fLsS --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Generate Xcode project
         run: xcodegen generate
