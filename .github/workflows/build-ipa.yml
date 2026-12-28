@@ -76,7 +76,14 @@ jobs:
           zip -qry PillNag-unsigned.ipa Payload
           ls -lh PillNag-unsigned.ipa
 
-      - name: Upload IPA
+      - name: Upload IPA for direct download
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/ipa/PillNag-unsigned.ipa
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload ZIP for existing download scripts
         uses: actions/upload-artifact@v7
         with:
           name: PillNag-unsigned-${{ github.run_number }}
